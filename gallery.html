@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>معرض الورق</title>
+<style>
+  body { margin: 0; padding: 16px; background: #0f4a34; color: #fff; font-family: system-ui, Segoe UI, Tahoma, Arial, sans-serif; }
+  h2 { font-size: 17px; margin: 18px 0 8px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; direction: ltr; }
+  .row img { width: 110px; height: auto; display: block; }
+  @media (max-width: 500px) { .row img { width: calc(25% - 6px); } }
+</style>
+</head>
+<body>
+<h1>معرض الورق (52 + الظهر)</h1>
+<div id="all"></div>
+<script type="module">
+import { cardURL, THEMES } from './js/cards/art.js';
+const all = document.getElementById('all');
+for (const s of ['H', 'D', 'C', 'S']) {
+  const h = document.createElement('h2'); h.textContent = THEMES[s].name; all.appendChild(h);
+  const row = document.createElement('div'); row.className = 'row'; all.appendChild(row);
+  for (let r = 2; r <= 14; r++) { const i = new Image(); i.src = cardURL({ s, r }); i.alt = ''; row.appendChild(i); }
+}
+const h = document.createElement('h2'); h.textContent = 'ظهر الورقة'; all.appendChild(h);
+const row = document.createElement('div'); row.className = 'row'; const i = new Image(); i.src = cardURL(null); row.appendChild(i); all.appendChild(row);
+</script>
+</body>
+</html>

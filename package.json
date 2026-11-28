@@ -1,0 +1,14 @@
+{
+  "name": "anime-shadda",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "شدّة أنمي: طرنيب وتركس أوفلاين",
+  "scripts": {
+    "test": "vitest run",
+    "serve": "node tools/serve.mjs . 5180"
+  },
+  "devDependencies": {
+    "vitest": "^3.2.4"
+  }
+}
