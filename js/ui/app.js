@@ -691,8 +691,8 @@ function mountGame() {
       ${[2, 1, 3, 0].map((r) => `<div class="seat p${r}" id="g-s${r}"><div class="av"></div><div class="who"><div class="nm"></div><div class="tags"></div></div><div class="bub"></div></div>`).join('')}
       <div class="center" id="g-center"></div>
       <div class="board" id="g-board"></div>
-      <div class="panel" id="g-panel" aria-live="polite"></div>
     </main>
+    <div class="panel" id="g-panel" aria-live="polite"></div>
     <div class="hand" id="g-hand"></div>
   </div><div id="g-modal"></div>`;
 }
@@ -706,6 +706,8 @@ function update(ev = null) {
   const trexBoard = cfg.game === 'trex' && st.phase === 'trex';
   $('g-center').hidden = trexBoard;
   $('g-board').hidden = !trexBoard;
+  $('g-table').classList.toggle('trexmode', trexBoard);
+  if (!trexBoard && $('g-board').childElementCount) $('g-board').innerHTML = ''; // عقد التركس خلص: امسح اللوحة
   if (trexBoard) updateBoard(ev, handBefore); else updateCenter(ev, handBefore);
   setHTML($('g-panel'), panelHTML());
   updateHand();
