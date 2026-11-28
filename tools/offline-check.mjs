@@ -2,7 +2,8 @@
 // 1) بنشغّل سيرفر، بنفتح اللعبة مرة، بنستنّى الـ service worker يخزّن.
 // 2) بنطفي السيرفر + بنقطع النت، بنعمل reload، وبنبلش لعبة طرنيب.
 // 3) بنتأكد إنه ولا طلب راح لأي دومين برّا.
-// تشغيل: node tools/offline-check.mjs "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
+// تشغيل: node tools/offline-check.mjs "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" [رابط منشور]
+// إذا أعطيته رابط منشور (مثلًا GitHub Pages) بيفحصه هو، وبيقطع النت بالمتصفح بدل ما يطفي سيرفر.
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,7 +14,10 @@ const PORT = 5181, DBG = 9339;
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const server = spawn(process.execPath, [path.join(root, 'tools/serve.mjs'), root, String(PORT)], { stdio: 'ignore' });
+const LIVE = process.argv[3] || null;
+const BASE = LIVE || `http://localhost:${PORT}/`;
+const ORIGIN = new URL(BASE).origin;
+const server = LIVE ? { kill() {} } : spawn(process.execPath, [path.join(root, 'tools/serve.mjs'), root, String(PORT)], { stdio: 'ignore' });
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'shadda-'));
 const br = spawn(browser, ['--headless=new', `--remote-debugging-port=${DBG}`, `--user-data-dir=${profile}`, '--no-first-run', 'about:blank'], { stdio: 'ignore' });
 
@@ -38,16 +42,18 @@ try {
   const evaluate = async (expr) => (await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true })).result?.result?.value;
 
   await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
-  await send('Page.navigate', { url: `http://localhost:${PORT}/` });
-  await sleep(3000);
+  await send('Page.navigate', { url: BASE });
+  await sleep(LIVE ? 6000 : 3000);
   const ready = await evaluate(`navigator.serviceWorker.ready.then(async () => ({ ctrl: !!navigator.serviceWorker.controller, caches: await caches.keys(), n: (await (await caches.open((await caches.keys())[0])).keys()).length }))`);
   check('service worker شغّال وخزّن الملفات', ready && ready.n >= 18, JSON.stringify(ready));
 
   // اقطع: طفّي السيرفر وفعّل وضع الأوفلاين
   server.kill();
   await sleep(500);
-  const down = await fetch(`http://localhost:${PORT}/`).then(() => false, () => true);
-  check('السيرفر مطفي فعلًا', down);
+  if (!LIVE) {
+    const down = await fetch(`http://localhost:${PORT}/`).then(() => false, () => true);
+    check('السيرفر مطفي فعلًا', down);
+  }
   await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 
   await send('Page.reload', { ignoreCache: false });
@@ -64,7 +70,7 @@ try {
   const imgsOk = await evaluate(`[...document.querySelectorAll('#g-hand .hc img')].every(i => i.complete && i.naturalWidth > 0)`);
   check('صور الورق ظاهرة', imgsOk === true);
 
-  const external = urls.filter((u) => /^(https?|wss?):/.test(u) && !u.startsWith(`http://localhost:${PORT}`));
+  const external = urls.filter((u) => /^(https?|wss?):/.test(u) && !u.startsWith(ORIGIN));
   check('ولا طلب لأي دومين برّا', external.length === 0, external.join(' '));
   ws.close();
 } catch (e) {
