@@ -9,6 +9,8 @@
     "serve": "node tools/serve.mjs . 5180"
   },
   "devDependencies": {
+    "jsqr": "^1.4.0",
+    "qrcode-generator": "^1.4.4",
     "vitest": "^3.2.4"
   }
 }

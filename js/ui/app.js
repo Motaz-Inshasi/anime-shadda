@@ -1,12 +1,16 @@
 // الواجهة: بتعرض الحالة وبتنادي منطق اللعبة. ما في أي طلب للنت ولا تتبع.
 // الأداء: شاشة اللعب بتنبني مرة وحدة، وبعدين بس الأجزاء اللي تغيّرت بتتحدّث (الإيد واللمّة بمفاتيح).
 // الحركة: transform/opacity بس (Web Animations)، وبتنطفي مع prefers-reduced-motion.
+// اللعب مع الأصحاب: جوال صاحب الغرفة هو الحكم (host)، والضيوف (guest) بيبعتوا حركاتهم وبيوصلهم ورقهم بس.
 import { cardURL, preloadAll } from '../cards/art.js';
 import { SUIT_NAME, SUIT_SYMBOL, SUITS, sortHand, cid } from '../core/cards.js';
 import * as T from '../games/tarneeb.js';
 import * as X from '../games/trex.js';
 import * as TA from '../ai/tarneebAI.js';
 import * as XA from '../ai/trexAI.js';
+import { perform, viewFor } from '../games/actions.js';
+import * as RTC from '../net/rtc.js';
+import { qrSVG, startScan } from '../net/qr.js';
 import { RULES_HTML } from './rules.js';
 
 const SAVE_KEY = 'shadda.save.v1';
@@ -26,11 +30,20 @@ const store = {
   del(k) { try { localStorage.removeItem(k); } catch { /* */ } },
 };
 
-let prefs = { target: 31, doubling: true, humans: 1, ...(store.get(PREF_KEY) || {}) };
+let prefs = { target: 31, doubling: true, humans: 1, name: '', ...(store.get(PREF_KEY) || {}) };
 let cfg = null;
 let st = null;
-let ui = { screen: 'home', setup: null, sel: null, showLast: false, viewSeat: 0, ready: true, dbl: [], modal: null, err: '', dealing: false, busy: false };
+let ui = { screen: 'home', setup: null, sel: null, showLast: false, viewSeat: 0, ready: true, dbl: [], modal: null, err: '', dealing: false };
 let timer = null;
+
+// حالة الشبكة
+const net = {
+  peers: [null, null, null, null], // عند صاحب الغرفة: { link, pc, name } لكل كرسي
+  host: null,                      // عند الضيف: الرابط مع صاحب الغرفة
+  mySeat: 0,
+  inbox: [],
+  pumping: false,
+};
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const num = (n) => (n > 0 ? '+' + n : String(n));
@@ -41,8 +54,11 @@ const red = (s) => s === 'H' || s === 'D';
 const G = () => (cfg.game === 'tarneeb' ? T : X);
 const rel = (seat) => (seat - ui.viewSeat + 4) % 4;
 const humanCount = () => cfg.humans.filter(Boolean).length;
+const passMode = () => !cfg.net && humanCount() > 1;
 const SEAT_COLORS = ['#e3b65f', '#5fb8e3', '#e3825f', '#a58be3'];
 const setHTML = (el, html) => { if (el && el._h !== html) { el.innerHTML = html; el._h = html; } };
+const cleanName = (s) => String(s || '').replace(/[<>&"]/g, '').trim().slice(0, 14);
+const gameTitle = (g, v) => (g === 'tarneeb' ? 'طرنيب' : v === 'complex' ? 'تركس كومبلكس' : 'تركس ممالك');
 
 // ───── الأسماء والمقاعد ─────
 function seatNames(game, humans) {
@@ -52,21 +68,31 @@ function seatNames(game, humans) {
   return humans.map((isH) => (isH ? `لاعب ${['١', '٢', '٣', '٤'][h++]}` : 'كمبيوتر'));
 }
 const humanSeats = (n) => [[true, false, false, false], [true, false, true, false], [true, true, true, false], [true, true, true, true]][n - 1];
-const teamNames = () => (humanCount() === 1 ? ['نحنا', 'هم'] : ['فريق أ', 'فريق ب']);
+const names = () => cfg.names.map((x, i) => (cfg.net && i === ui.viewSeat ? 'أنت' : x));
+function teamNames() {
+  if (passMode()) return ['فريق أ', 'فريق ب'];
+  const t = ['هم', 'هم'];
+  t[ui.viewSeat % 2] = 'نحنا';
+  return t;
+}
+const teamCls = (t) => (t === ui.viewSeat % 2 ? 'us' : 'them');
 
 // ───── حفظ واسترجاع ─────
 function save() {
-  if (!st || st.phase === 'gameOver') return store.del(SAVE_KEY);
+  if (!st || (cfg && cfg.net)) return; // لعب الشبكة ما بينحفظ
+  if (st.phase === 'gameOver') return store.del(SAVE_KEY);
   store.set(SAVE_KEY, { cfg, st, viewSeat: ui.viewSeat });
+}
+
+function newState(c) {
+  return c.game === 'tarneeb' ? T.newTarneeb({ target: c.target, dealer: 3 }) : X.newTrex({ variant: c.variant, doubling: c.doubling, owner: 0 });
 }
 
 function startGame(setup) {
   const humans = humanSeats(setup.humans);
-  cfg = { game: setup.game, variant: setup.variant, humans, names: seatNames(setup.game, humans), target: setup.target, doubling: setup.doubling };
-  st = setup.game === 'tarneeb'
-    ? T.newTarneeb({ target: setup.target, dealer: 3 })
-    : X.newTrex({ variant: setup.variant, doubling: setup.doubling, owner: 0 });
-  ui = { ...ui, screen: 'game', sel: null, showLast: false, viewSeat: 0, ready: setup.humans === 1, dbl: [], modal: null, err: '', dealing: true };
+  cfg = { game: setup.game, variant: setup.variant, humans, names: seatNames(setup.game, humans), target: setup.target, doubling: setup.doubling, net: null };
+  st = newState(cfg);
+  ui = { ...ui, screen: 'game', sel: null, showLast: false, viewSeat: 0, ready: setup.humans === 1, dbl: [], modal: null, err: '', dealing: true, hideResult: false };
   save();
   render();
   go();
@@ -75,24 +101,26 @@ function startGame(setup) {
 function resume() {
   const s = store.get(SAVE_KEY);
   if (!s || !s.cfg || !s.st) return;
-  cfg = s.cfg; st = s.st;
-  ui = { ...ui, screen: 'game', sel: null, showLast: false, viewSeat: s.viewSeat || 0, ready: humanCount() === 1, dbl: [], modal: null, err: '', dealing: true };
+  cfg = { ...s.cfg, net: null }; st = s.st;
+  ui = { ...ui, screen: 'game', sel: null, showLast: false, viewSeat: s.viewSeat || 0, ready: !passMode(), dbl: [], modal: null, err: '', dealing: true };
   render();
   go();
 }
 
 // ───── تنفيذ حركة ─────
 const handKey = (s) => (s && s.hands ? s.hands.map((h) => h.map(cid).join('')).join('|') : '');
+const trickCount = (s) => (s && s.tricks ? s.tricks.reduce((a, b) => a + b, 0) : 0);
 
 function apply(ns, ev = null) {
-  const prev = st;
+  const prev = st || {};
   lastTick = Date.now();
-  const completed = ns.lastTrick && ns.lastTrick !== prev.lastTrick;
+  const completed = !!ns.lastTrick && trickCount(ns) > trickCount(prev);
   const dealt = ns.hands && ns.hands[0].length === 13 && handKey(ns) !== handKey(prev);
   st = ns;
-  ui.sel = null; ui.err = ''; ui.dealing = dealt;
-  if (dealt) { ui.modal = null; ui.hideResult = false; }
+  ui.sel = null; ui.err = ''; ui.dealing = ui.dealing || dealt;
+  if (dealt) { if (ui.modal === menuModal || ui.modal === logModal) ui.modal = null; ui.hideResult = false; }
   save();
+  if (cfg.net === 'host') broadcast(ev);
   if (completed) {
     // اللمّة كاملة بتضل ظاهرة شوي، وبعدين بتنسحب لعند اللي أكلها
     ui.showLast = true;
@@ -113,6 +141,24 @@ function act(fn, ev) {
   try { apply(fn(), ev); } catch (e) { ui.err = 'ما بتزبط هالحركة'; update(); console.warn(e); }
 }
 
+// حركة من اللاعب اللي ماسك هالجهاز
+function dispatch(a, ev = null) {
+  if (cfg.net === 'guest') {
+    ui.sel = null;
+    if (net.host) net.host.send({ t: 'act', a });
+    update();
+    return;
+  }
+  act(() => perform(st, ui.viewSeat, a), ev);
+}
+
+// الرسائل اللي بتوصل بالشبكة بتستنّى إذا اللمّة لسا ظاهرة، عشان الحركة ما تتلخبط
+function pump() {
+  if (net.pumping) return;
+  net.pumping = true;
+  try { while (net.inbox.length && !ui.showLast) net.inbox.shift()(); } finally { net.pumping = false; }
+}
+
 // الحلقة: إذا الدور لكمبيوتر بيلعب بعد شوي.
 function go() {
   clearTimeout(timer);
@@ -120,13 +166,15 @@ function go() {
   if (ui.screen !== 'game') return;
   update();
   if (ui.showLast || !st) return;
+  pump();
+  if (cfg.net === 'guest' || ui.showLast) return;
   const a = G().actor(st);
   if (!a) return;
   if (cfg.humans[a.seat]) {
-    if (humanCount() > 1 && a.seat !== ui.viewSeat) {
+    if (passMode() && a.seat !== ui.viewSeat) {
       ui.viewSeat = a.seat; ui.ready = false; ui.sel = null; save(); update();
     }
-    if (cfg.game === 'trex' && a.kind === 'trex' && ui.ready && !X.trexMoves(st, a.seat).length) {
+    if (cfg.game === 'trex' && a.kind === 'trex' && (cfg.net === 'host' || ui.ready) && !X.trexMoves(st, a.seat).length) {
       timer = setTimeout(() => act(() => X.trexPass(st, a.seat)), FAST ? 20 : 900);
     }
     return;
@@ -139,9 +187,10 @@ function go() {
 let botPending = false;
 let lastTick = Date.now();
 setInterval(() => {
-  if (ui.screen !== 'game' || !st || ui.modal) return;
+  if (ui.screen !== 'game' || !st || !cfg || cfg.net === 'guest') return;
   const idle = Date.now() - lastTick;
   if (ui.showLast && idle > TRICK_PAUSE + 2500) { ui.showLast = false; go(); return; }
+  if (ui.modal) return;
   const a = G().actor(st);
   if (a && !cfg.humans[a.seat] && !ui.showLast && !botPending && idle > 1500) go();
 }, 1000);
@@ -164,6 +213,285 @@ function botStep() {
   if (a.kind === 'play') { const c = XA.aiPlay(st, s); return act(() => X.playCard(st, s, c), ev(c)); }
   const c = XA.aiTrex(st, s);
   return act(() => (c ? X.trexPlay(st, s, c) : X.trexPass(st, s)), c ? ev(c) : null);
+}
+
+// ───── الشبكة: صاحب الغرفة ─────
+const SEAT_LABEL = (game) => ['أنت', 'يمينك', game === 'tarneeb' ? 'شريكك (مقابلك)' : 'مقابلك', 'يسارك'];
+
+function guestCfg() {
+  return { game: cfg.game, variant: cfg.variant, target: cfg.target, doubling: cfg.doubling, humans: cfg.humans, names: cfg.names, net: 'guest' };
+}
+
+function broadcast(ev = null) {
+  if (!cfg || cfg.net !== 'host') return;
+  for (let s = 1; s < 4; s++) {
+    const p = net.peers[s];
+    if (p) p.link.send({ t: 'state', cfg: guestCfg(), st: viewFor(st, s), ev });
+  }
+}
+
+function lobbySeats() {
+  const L = ui.lobby;
+  return [0, 1, 2, 3].map((s) => (s === 0 ? L.myName : net.peers[s] ? net.peers[s].name : null));
+}
+
+function sendLobby() {
+  const L = ui.lobby;
+  if (!L) return;
+  const seats = lobbySeats();
+  for (let s = 1; s < 4; s++) {
+    const p = net.peers[s];
+    if (p) p.link.send({ t: 'lobby', seats, game: L.game, variant: L.variant, target: L.target, doubling: L.doubling });
+  }
+}
+
+function openRoom() {
+  const s = ui.setup;
+  const myName = cleanName($('my-name')?.value) || prefs.name || 'أنا';
+  prefs = { ...prefs, name: myName, target: s.target, doubling: s.doubling };
+  store.set(PREF_KEY, prefs);
+  closeRoom();
+  ui.lobby = { game: s.game, variant: s.variant, target: s.target, doubling: s.doubling, myName };
+  ui.screen = 'lobby';
+  render();
+  RTC.warmCamera(); // إذن الكاميرا بيحسّن الوصل وبيلزمنا للمسح
+}
+
+function closeRoom() {
+  for (let s = 1; s < 4; s++) {
+    const p = net.peers[s];
+    if (p) { p.link.send({ t: 'bye' }); p.gone = true; p.link.close(); try { p.pc.close(); } catch { /* */ } }
+    net.peers[s] = null;
+  }
+  cancelInvite();
+}
+
+async function startInvite(seat) {
+  cancelInvite();
+  ui.invite = { seat, step: 'making' };
+  ui.modal = inviteModal;
+  render();
+  try {
+    const { pc, dc, code } = await RTC.hostOffer();
+    if (!ui.invite || ui.invite.seat !== seat) { pc.close(); return; }
+    ui.invite = { ...ui.invite, step: 'offer', code, pc, dc, qr: await qrSVG(code) };
+    dc.addEventListener('open', () => onGuestOpen(seat, pc, dc), { once: true });
+  } catch (e) {
+    console.warn(e);
+    if (ui.invite) ui.invite = { ...ui.invite, step: 'error', err: 'ما زبط نجهّز الكود. جرّب كمان مرة.' };
+  }
+  render();
+}
+
+function cancelInvite(keepPc = false) {
+  const inv = ui.invite;
+  if (inv && inv.pc && !keepPc) { try { inv.pc.close(); } catch { /* */ } }
+  ui.invite = null;
+  if (ui.modal === inviteModal) ui.modal = null;
+}
+
+async function hostGotAnswer(code) {
+  const inv = ui.invite;
+  if (!inv || !inv.pc) return;
+  ui.invite = { ...inv, step: 'connecting', err: '' };
+  render();
+  try {
+    await RTC.hostAccept(inv.pc, code);
+    await RTC.opened(inv.dc, 20000);
+  } catch (e) {
+    console.warn(e);
+    if (ui.invite && ui.invite.seat === inv.seat) {
+      const msg = /صاحب غرفة|ضيف/.test(e.message) ? e.message : 'ما قدرنا نوصل. تأكدوا إنكم على نفس الواي فاي أو الهوتسبوت، وجرّبوا كمان مرة.';
+      ui.invite = { ...ui.invite, step: 'error', err: msg };
+      render();
+    }
+  }
+}
+
+function onGuestOpen(seat, pc, dc) {
+  const link = RTC.wire(dc, (m) => onHostMsg(seat, m), () => onGuestGone(seat));
+  pc.addEventListener('connectionstatechange', () => { if (pc.connectionState === 'failed' || pc.connectionState === 'closed') link.close(); });
+  net.peers[seat] = { link, pc, name: 'ضيف' };
+  link.send({ t: 'welcome', seat, host: ui.lobby ? ui.lobby.myName : '' });
+  if (ui.invite && ui.invite.seat === seat) cancelInvite(true);
+  sendLobby();
+  render();
+}
+
+function onHostMsg(seat, m) {
+  const p = net.peers[seat];
+  if (!p) return;
+  if (m.t === 'hello') {
+    p.name = cleanName(m.name) || 'ضيف';
+    if (ui.screen === 'game' && cfg && cfg.net === 'host') { cfg.names[seat] = p.name; broadcast(); update(); }
+    sendLobby();
+    if (ui.screen === 'lobby') render();
+  } else if (m.t === 'act' && ui.screen === 'game' && cfg && cfg.net === 'host') {
+    net.inbox.push(() => {
+      try {
+        const ns = perform(st, seat, m.a);
+        const ev = m.a && m.a.k === 'play' && m.a.card ? { seat, card: { s: String(m.a.card.s), r: Number(m.a.card.r) } } : null;
+        apply(ns, ev);
+      } catch {
+        p.link.send({ t: 'err', msg: 'ما بتزبط هالحركة' });
+        broadcast();
+      }
+    });
+    pump();
+  }
+}
+
+function onGuestGone(seat) {
+  const p = net.peers[seat];
+  if (!p) return;
+  net.peers[seat] = null;
+  if (p.gone) return;
+  if (ui.screen === 'game' && cfg && cfg.net === 'host') {
+    // الكمبيوتر بيكمّل محل اللي انقطع
+    cfg.humans[seat] = false;
+    cfg.names[seat] = `${p.name} 🤖`;
+    toast(`${p.name} انقطع — الكمبيوتر بيكمّل محله`);
+    broadcast();
+    go();
+  } else {
+    sendLobby();
+    render();
+  }
+}
+
+function startNetGame() {
+  const L = ui.lobby;
+  const humans = [true, !!net.peers[1], !!net.peers[2], !!net.peers[3]];
+  const nm = [L.myName, ...[1, 2, 3].map((s) => (net.peers[s] ? net.peers[s].name : `كمبيوتر ${['', '١', '٢', '٣'][s]}`))];
+  cfg = { game: L.game, variant: L.variant, humans, names: nm, target: L.target, doubling: L.doubling, net: 'host' };
+  st = newState(cfg);
+  ui = { ...ui, screen: 'game', sel: null, showLast: false, viewSeat: 0, ready: true, dbl: [], modal: null, err: '', dealing: true, hideResult: false };
+  net.inbox = [];
+  render();
+  broadcast();
+  go();
+  keepAwake();
+}
+
+// ───── الشبكة: الضيف ─────
+function openJoin() {
+  leaveRoom();
+  ui.join = { step: 'scan', name: prefs.name || '' };
+  ui.screen = 'join';
+  render();
+}
+
+async function guestGotOffer(code) {
+  const name = cleanName($('my-name')?.value) || ui.join?.name || prefs.name || 'ضيف';
+  prefs = { ...prefs, name };
+  store.set(PREF_KEY, prefs);
+  ui.join = { ...ui.join, name, step: 'making', err: '' };
+  render();
+  try {
+    const { pc, dcP, code: answer } = await RTC.guestAnswer(code);
+    net.pc = pc;
+    ui.join = { ...ui.join, step: 'answer', code: answer, qr: await qrSVG(answer) };
+    render();
+    const dc = await Promise.race([dcP, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 120000))]);
+    await RTC.opened(dc, 20000);
+    net.host = RTC.wire(dc, onGuestMsg, onHostGone);
+    pc.addEventListener('connectionstatechange', () => { if (pc.connectionState === 'failed' || pc.connectionState === 'closed') net.host && net.host.close(); });
+    net.host.send({ t: 'hello', name });
+    ui.join = { ...ui.join, step: 'waiting' };
+    render();
+  } catch (e) {
+    console.warn(e);
+    const msg = /صاحب غرفة|ضيف/.test(e.message) ? e.message : e.message === 'bad code' ? 'هاد مش كود غرفة. امسح الكود اللي على جوال صاحب الغرفة.' : 'ما قدرنا نوصل. تأكدوا إنكم على نفس الواي فاي أو الهوتسبوت، وجرّبوا كمان مرة.';
+    ui.join = { ...ui.join, step: 'error', err: msg };
+    render();
+  }
+}
+
+function onGuestMsg(m) {
+  if (m.t === 'welcome') {
+    net.mySeat = Number(m.seat) || 1;
+    ui.join = { ...ui.join, step: 'lobby', host: cleanName(m.host) };
+    if (ui.screen === 'join') render();
+  } else if (m.t === 'lobby') {
+    ui.join = { ...ui.join, step: 'lobby', seats: Array.isArray(m.seats) ? m.seats.map((x) => (x ? cleanName(x) : null)) : [], game: m.game, variant: m.variant, target: m.target };
+    if (ui.screen === 'join') render();
+  } else if (m.t === 'state' && m.st && m.cfg) {
+    net.inbox.push(() => applyRemote(m));
+    pump();
+  } else if (m.t === 'err') {
+    ui.err = String(m.msg || 'ما بتزبط هالحركة').slice(0, 60);
+    update();
+  } else if (m.t === 'bye') {
+    net.host && net.host.close();
+  }
+}
+
+function applyRemote(m) {
+  const c = m.cfg;
+  cfg = { game: c.game, variant: c.variant, target: c.target, doubling: c.doubling, humans: c.humans, names: c.names.map(cleanName), net: 'guest' };
+  if (ui.screen !== 'game' || !st) {
+    st = m.st;
+    ui = { ...ui, screen: 'game', sel: null, showLast: false, viewSeat: net.mySeat, ready: true, dbl: [], modal: null, err: '', dealing: true, hideResult: false };
+    render();
+    keepAwake();
+    return;
+  }
+  apply(m.st, m.ev || null);
+}
+
+function onHostGone() {
+  if (!net.host) return;
+  net.host = null;
+  if (ui.screen === 'game' || ui.screen === 'join') {
+    ui.modal = () => sheet('انقطع الاتصال', '<p>انقطع الاتصال بصاحب الغرفة. إذا لسا بدكم تلعبوا، افتحوا غرفة جديدة.</p>', '<button class="primary" data-act="home">الرئيسية</button>');
+    render();
+  }
+}
+
+function leaveRoom() {
+  if (net.host) { const h = net.host; net.host = null; h.close(); }
+  if (net.pc) { try { net.pc.close(); } catch { /* */ } net.pc = null; }
+  net.inbox = [];
+}
+
+// ───── مساعدات ─────
+let wake = null;
+async function keepAwake() {
+  try { if (navigator.wakeLock && (!wake || wake.released)) wake = await navigator.wakeLock.request('screen'); } catch { /* */ }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && cfg && cfg.net && ui.screen === 'game') keepAwake();
+});
+
+let toastT = null;
+function toast(msg) {
+  let el = $('toast');
+  if (!el) { el = document.createElement('div'); el.id = 'toast'; el.className = 'toast'; document.body.appendChild(el); }
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastT);
+  toastT = setTimeout(() => el.classList.remove('show'), 3500);
+}
+
+// الكاميرا: بتشتغل لحالها لما يكون في <video id="scanv"> على الشاشة
+let scanStop = null, scanEl = null;
+function ensureScanner() {
+  const v = $('scanv');
+  if (v && v === scanEl) return;
+  if (scanStop) { scanStop(); scanStop = null; }
+  scanEl = v;
+  if (!v) return;
+  startScan(v, (text) => {
+    scanStop = null; scanEl = null;
+    onScanned(text);
+  }, () => {
+    const box = $('scan-err');
+    if (box) box.textContent = 'ما قدرنا نفتح الكاميرا — الصق الكود تحت بدالها.';
+  }).then((stop) => { if (scanEl === v) scanStop = stop; else stop(); });
+}
+function onScanned(text) {
+  if (ui.screen === 'join') return guestGotOffer(text);
+  if (ui.invite) return hostGotAnswer(text);
 }
 
 // ───── الحركة ─────
@@ -229,21 +557,27 @@ function dealFx() {
 function render() {
   if (ui.screen === 'game') {
     if (!$('g-table')) mountGame();
-    return update();
+    update();
+    return;
   }
-  if (ui.screen === 'home') $app.innerHTML = homeHTML();
-  else if (ui.screen === 'setup') $app.innerHTML = setupHTML();
-  $app.insertAdjacentHTML('beforeend', `<div id="g-modal">${ui.modal ? ui.modal() : ''}</div>`);
+  if (!$('scr')) $app.innerHTML = '<div id="scr"></div><div id="g-modal"></div>';
+  const html = ui.screen === 'home' ? homeHTML() : ui.screen === 'setup' ? setupHTML() : ui.screen === 'net' ? netHTML()
+    : ui.screen === 'lobby' ? lobbyHTML() : ui.screen === 'join' ? joinHTML() : '';
+  setHTML($('scr'), html);
+  setHTML($('g-modal'), ui.modal ? ui.modal() : '');
+  ensureScanner();
 }
 
 function homeHTML() {
   const saved = store.get(SAVE_KEY);
-  const what = saved && saved.cfg ? (saved.cfg.game === 'tarneeb' ? 'طرنيب' : saved.cfg.variant === 'complex' ? 'تركس كومبلكس' : 'تركس ممالك') : '';
+  const what = saved && saved.cfg ? gameTitle(saved.cfg.game, saved.cfg.variant) : '';
   const fan = [{ s: 'S', r: 14 }, { s: 'H', r: 13 }, { s: 'D', r: 12 }, { s: 'C', r: 11 }];
   return `<div class="home">
     <div class="logo"><div class="fan">${fan.map((c, i) => `<span style="--i:${i}">${img(c)}</span>`).join('')}</div>
       <h1>شدّة</h1><p>طرنيب وتركس — بتشتغل بدون نت</p></div>
     ${saved && saved.cfg ? `<button class="big-btn primary" data-act="resume"><b>كمّل اللعبة</b><small>${what} — من وين ما وقفت</small></button>` : ''}
+    <button class="big-btn friends" data-act="net"><span class="ico">📱</span><b>العب مع أصحابك</b><small>كل واحد على جواله — بدون نت</small></button>
+    <div class="sep">أو العب على هالجوال</div>
     <button class="big-btn" data-act="setup" data-game="tarneeb"><span class="ico">♠</span><b>طرنيب</b><small>فريقين متقابلين، مزايدة وطرنيب</small></button>
     <button class="big-btn" data-act="setup" data-game="trex" data-variant="kingdoms"><span class="ico red">♥</span><b>تركس ممالك</b><small>فرادى، 4 ممالك × 5 عقود</small></button>
     <button class="big-btn" data-act="setup" data-game="trex" data-variant="complex"><span class="ico red">♦</span><b>تركس كومبلكس</b><small>فرادى، 4 ممالك × عقدين</small></button>
@@ -255,19 +589,97 @@ function seg(name, value, options) {
   return `<div class="seg" role="group">${options.map(([v, label]) => `<button data-act="opt" data-k="${name}" data-v="${v}" aria-pressed="${String(v) === String(value)}">${label}</button>`).join('')}</div>`;
 }
 
+const nameField = (v) => `<div class="field"><label class="lbl" for="my-name">اسمك</label><input id="my-name" class="txt" maxlength="14" autocomplete="nickname" value="${esc(v || '')}" placeholder="مثلًا: أبو خالد"></div>`;
+
 function setupHTML() {
   const s = ui.setup;
-  const title = s.game === 'tarneeb' ? 'طرنيب' : s.variant === 'complex' ? 'تركس كومبلكس' : 'تركس ممالك';
   const pass = s.humans > 1;
+  const opts = s.game === 'tarneeb'
+    ? `<div class="field"><span class="lbl">بنخلص على كم؟</span>${seg('target', s.target, [[31, '31'], [62, '62']])}</div>`
+    : `<div class="field"><span class="lbl">الدبل على البنات والشيخ</span>${seg('doubling', s.doubling, [[true, 'في دبل'], [false, 'بدون دبل']])}</div>`;
+  if (s.net) {
+    return `<div class="home setup"><h2>غرفة ${gameTitle(s.game, s.variant)}</h2>${nameField(prefs.name)}${opts}
+      <button class="big-btn primary" data-act="net-open"><b>افتح الغرفة</b><small>وبعدين بتضيف أصحابك واحد واحد</small></button>
+      <button class="link-btn" data-act="net">رجوع</button></div>`;
+  }
   return `<div class="home setup">
-    <h2>${title}</h2>
-    ${s.game === 'tarneeb' ? `<div class="field"><span class="lbl">بنخلص على كم؟</span>${seg('target', s.target, [[31, '31'], [62, '62']])}</div>`
-    : `<div class="field"><span class="lbl">الدبل على البنات والشيخ</span>${seg('doubling', s.doubling, [[true, 'في دبل'], [false, 'بدون دبل']])}</div>`}
+    <h2>${gameTitle(s.game, s.variant)}</h2>${opts}
     <div class="field"><span class="lbl">مين بيلعب؟</span>${seg('humans', s.humans, [[1, 'أنا والكمبيوتر'], [2, '2 لاعبين'], [3, '3 لاعبين'], [4, '4 لاعبين']])}
-      <div class="hint">${pass ? `جهاز واحد بيتمرّر: ${s.humans} لاعبين على نفس الجوال${s.game === 'tarneeb' && s.humans === 2 ? ' (شركاء)' : ''}، والباقي كمبيوتر. قبل كل دور بتطلع شاشة "مرّر الجهاز" عشان ما حدا يشوف ورق غيره.` : 'إنت تحت، و3 خصوم كمبيوتر.'}</div></div>
+      <div class="hint">${pass ? `جهاز واحد بيتمرّر: ${s.humans} لاعبين على نفس الجوال${s.game === 'tarneeb' && s.humans === 2 ? ' (شركاء)' : ''}، والباقي كمبيوتر.` : 'إنت تحت، و3 خصوم كمبيوتر.'}</div></div>
     <button class="big-btn primary" data-act="start"><b>يلا نلعب</b></button>
     <button class="link-btn" data-act="home">رجوع</button>
   </div>`;
+}
+
+function netHTML() {
+  return `<div class="home">
+    <h2>العب مع أصحابك</h2>
+    <div class="howto"><b>قبل ما تبلّشوا:</b> كونوا كلكم على نفس الواي فاي، أو واحد يشغّل <b>هوتسبوت</b> من جواله والباقي يدخلوا عليه. اللعب ما بيصرف نت.</div>
+    <div class="sep">مين بيفتح الغرفة؟ اختار اللعبة</div>
+    <button class="big-btn" data-act="net-setup" data-game="tarneeb"><span class="ico">♠</span><b>أنا بفتح غرفة طرنيب</b></button>
+    <button class="big-btn" data-act="net-setup" data-game="trex" data-variant="kingdoms"><span class="ico red">♥</span><b>أنا بفتح غرفة تركس ممالك</b></button>
+    <button class="big-btn" data-act="net-setup" data-game="trex" data-variant="complex"><span class="ico red">♦</span><b>أنا بفتح غرفة تركس كومبلكس</b></button>
+    <div class="sep">أو</div>
+    <button class="big-btn primary" data-act="net-join"><b>بدي انضم لغرفة صاحبي</b><small>بتمسح الكود اللي على جواله</small></button>
+    <button class="link-btn" data-act="home">رجوع</button>
+  </div>`;
+}
+
+function lobbyHTML() {
+  const L = ui.lobby;
+  const lab = SEAT_LABEL(L.game);
+  const seat = (s) => {
+    const p = net.peers[s];
+    const inv = ui.invite && ui.invite.seat === s;
+    return `<div class="lseat ls${s}${p ? ' on' : ''}"><small>${lab[s]}</small><b>${p ? esc(p.name) : s === 0 ? esc(L.myName) : 'كمبيوتر 🤖'}</b>
+      ${s === 0 ? '' : p ? `<button class="mini-btn ghost" data-act="kick" data-seat="${s}">شيل</button>` : `<button class="mini-btn" data-act="invite" data-seat="${s}">${inv ? '…' : '+ ضيف صاحب'}</button>`}</div>`;
+  };
+  const joined = [1, 2, 3].filter((s) => net.peers[s]).length;
+  return `<div class="home lobby">
+    <h2>غرفتك: ${gameTitle(L.game, L.variant)}${L.game === 'tarneeb' ? ` لـ${L.target}` : ''}</h2>
+    <p class="hint">اضغط "ضيف صاحب" على الكرسي اللي بدك إياه يقعد عليه، وخلّيه يمسح الكود.</p>
+    <div class="lobby-table">${[2, 1, 3, 0].map(seat).join('')}</div>
+    <button class="big-btn primary" data-act="net-start"><b>يلا نبلّش</b><small>${joined ? `${joined + 1} لاعبين` : 'لسا ما انضم حدا'} — الكراسي الفاضية بياخدها الكمبيوتر</small></button>
+    <button class="link-btn" data-act="net-close">سكّر الغرفة</button>
+  </div>`;
+}
+
+const scanBox = (title) => `<div class="scan"><p>${title}</p><video id="scanv" class="scan-video" playsinline muted></video><div id="scan-err" class="hint"></div>
+  <details class="paste"><summary>ما زبطت الكاميرا؟ الصق الكود</summary><textarea id="paste" dir="ltr" rows="3" placeholder="SH1..."></textarea><div class="btns"><button data-act="paste-ok">تمام</button></div></details></div>`;
+const codeBox = (qr, code) => `<div class="qr">${qr}</div><details class="paste"><summary>ما في كاميرا؟ انسخ الكود</summary><textarea readonly dir="ltr" rows="3" class="code-text">${esc(code)}</textarea><div class="btns"><button data-act="copy">انسخ</button></div></details>`;
+
+function joinHTML() {
+  const j = ui.join;
+  let body = '';
+  if (j.step === 'scan') body = nameField(j.name) + scanBox('امسح الكود اللي على جوال صاحب الغرفة:');
+  else if (j.step === 'making') body = '<p class="lead">عم نجهّز…</p>';
+  else if (j.step === 'answer') body = `<p class="lead">هلق خلّي <b>صاحب الغرفة</b> يمسح هاد الكود من جوالك:</p>${codeBox(j.qr, j.code)}<p class="hint center">بستنّاه يمسح…</p>`;
+  else if (j.step === 'waiting') body = '<p class="lead">✓ وصلنا! عم نسلّم…</p>';
+  else if (j.step === 'lobby') {
+    const seats = j.seats || [];
+    const lab = ['صاحب الغرفة', 'يمينه', j.game === 'tarneeb' ? 'شريكه (مقابله)' : 'مقابله', 'يساره'];
+    body = `<p class="lead">✓ إنت بالغرفة${j.host ? ` عند <b>${esc(j.host)}</b>` : ''}. بستنّى يبلّش اللعبة…</p>
+      ${j.game ? `<p class="hint center">${gameTitle(j.game, j.variant)}${j.game === 'tarneeb' && j.target ? ` لـ${j.target}` : ''}</p>` : ''}
+      <div class="lobby-table">${[2, 1, 3, 0].map((s) => `<div class="lseat ls${s}${seats[s] ? ' on' : ''}${s === net.mySeat ? ' me' : ''}"><small>${lab[s]}</small><b>${s === net.mySeat ? 'أنت' : seats[s] ? esc(seats[s]) : 'كمبيوتر 🤖'}</b></div>`).join('')}</div>`;
+  } else if (j.step === 'error') body = `<p class="msg-err">${esc(j.err)}</p><div class="btns"><button class="primary" data-act="net-join">جرّب كمان مرة</button></div>`;
+  return `<div class="home"><h2>انضم لغرفة صاحبك</h2>${body}<button class="link-btn" data-act="home">رجوع</button></div>`;
+}
+
+function inviteModal() {
+  const inv = ui.invite;
+  if (!inv) return '';
+  const lab = SEAT_LABEL(ui.lobby.game)[inv.seat];
+  let body = '';
+  let btns = '<button data-act="inv-cancel">إلغاء</button>';
+  if (inv.step === 'making') body = '<p class="lead">عم نجهّز الكود…</p>';
+  else if (inv.step === 'offer') {
+    body = `<p><b>1.</b> صاحبك يفتح اللعبة ← "العب مع أصحابك" ← "بدي انضم"، ويمسح هاد الكود:</p>${codeBox(inv.qr, inv.code)}
+      <p><b>2.</b> بيطلعله كود على شاشته. اضغط تحت وامسحه إنت.</p>`;
+    btns = '<button class="primary" data-act="inv-scan">امسح كود صاحبي</button>' + btns;
+  } else if (inv.step === 'scan') body = scanBox('امسح الكود اللي طلع على جوال صاحبك:');
+  else if (inv.step === 'connecting') body = '<p class="lead">عم نوصل…</p>';
+  else if (inv.step === 'error') { body = `<p class="msg-err">${esc(inv.err)}</p>`; btns = `<button class="primary" data-act="invite" data-seat="${inv.seat}">جرّب كمان مرة</button>` + btns; }
+  return `<div class="modal"><div class="sheet" role="dialog" aria-modal="true" aria-label="ضيف صاحب"><h2>ضيف صاحب — ${lab}</h2>${body}<div class="btns">${btns}</div></div></div>`;
 }
 
 // ───── شاشة اللعب ─────
@@ -308,19 +720,21 @@ const rectsOf = (el) => {
 };
 
 function barHTML() {
-  const n = cfg.names;
+  const n = names();
+  const menu = '<button class="icon-btn" data-act="menu" aria-label="القائمة">☰</button>';
   if (cfg.game === 'tarneeb') {
-    const [tA, tB] = teamNames();
+    const tn = teamNames();
     let info = `<b>طرنيب</b><span class="sub">لـ${st.target}</span>`;
     let pill = '';
     if (st.high && st.phase !== 'bidding') {
       pill = `<span class="pill">${st.high.bid} · ${esc(n[st.high.seat])}${st.trump ? ` · <span class="${red(st.trump) ? 'red' : ''}">${SUIT_SYMBOL[st.trump]}</span>` : ''}</span>`;
     } else info += `<span class="sub">جولة ${st.roundNo}</span>`;
-    return `<button class="icon-btn" data-act="menu" aria-label="القائمة">☰</button><div class="info">${info}${pill}</div>
-      <div class="scores"><span class="chip us"><small>${esc(tA)}</small><b>${st.scores[0]}</b></span><span class="chip them"><small>${esc(tB)}</small><b>${st.scores[1]}</b></span></div>`;
+    const order = [ui.viewSeat % 2, 1 - (ui.viewSeat % 2)];
+    return `${menu}<div class="info">${info}${pill}</div>
+      <div class="scores">${order.map((t) => `<span class="chip ${teamCls(t)}"><small>${esc(tn[t])}</small><b>${st.scores[t]}</b></span>`).join('')}</div>`;
   }
   const k = st.contract ? X.CONTRACT_NAME[st.contract] : 'اختيار العقد';
-  return `<button class="icon-btn" data-act="menu" aria-label="القائمة">☰</button><div class="info"><b>${cfg.variant === 'complex' ? 'كومبلكس' : 'تركس'}</b><span class="sub">مملكة ${esc(n[st.owner])} · ${st.kingdomsDone + 1}/4</span><span class="pill">${k}</span></div>`;
+  return `${menu}<div class="info"><b>${cfg.variant === 'complex' ? 'كومبلكس' : 'تركس'}</b><span class="sub">مملكة ${esc(n[st.owner])} · ${st.kingdomsDone + 1}/4</span><span class="pill">${k}</span></div>`;
 }
 
 function updateSeat(seat) {
@@ -330,14 +744,17 @@ function updateSeat(seat) {
   el.classList.toggle('turn', !!(a && a.seat === seat && !ui.showLast));
   el.classList.toggle('win', !!(ui.showLast && st.lastTrick && st.lastTrick.winner === seat));
   el.style.setProperty('--c', SEAT_COLORS[seat]);
-  const name = cfg.names[seat];
+  const name = names()[seat];
   const pn = /لاعب (.)/.exec(name);
-  setHTML(el.querySelector('.av'), esc(pn ? pn[1] : cfg.humans[seat] ? '🙂' : ['🙂', '🦊', '🐼', '🐯'][seat]));
+  const av = pn ? pn[1]
+    : cfg.humans[seat] ? (seat === ui.viewSeat || !cfg.net ? '🙂' : cfg.names[seat].charAt(0))
+    : ['🙂', '🦊', '🐼', '🐯'][seat];
+  setHTML(el.querySelector('.av'), esc(av));
   setHTML(el.querySelector('.nm'), esc(name));
   const tags = [];
   let bub = '';
   if (cfg.game === 'tarneeb') {
-    if (humanCount() > 1) tags.push(teamNames()[seat % 2]);
+    if (passMode()) tags.push(teamNames()[seat % 2]);
     if (st.dealer === seat) tags.push('موزّع');
     if (st.phase === 'bidding') {
       const b = [...st.bids].reverse().find((x) => x.seat === seat);
@@ -417,7 +834,7 @@ function updateHand() {
   const box = $('g-hand');
   if (!st.hands) { box.innerHTML = ''; return; }
   const seat = ui.viewSeat;
-  const hidden = humanCount() > 1 && !ui.ready;
+  const hidden = passMode() && !ui.ready;
   const a = G().actor(st);
   const myTurn = !hidden && a && a.seat === seat && (a.kind === 'play' || a.kind === 'trex') && !ui.showLast;
   const legal = new Set(myTurn ? myLegal(seat).map(cid) : []);
@@ -486,16 +903,15 @@ function updateHand() {
 
 function panelHTML() {
   if (ui.err) return `<div class="msg err">${esc(ui.err)}</div>`;
-  if (humanCount() > 1 && !ui.ready) return '';
+  if (passMode() && !ui.ready) return '';
   const a = G().actor(st);
-  const n = cfg.names;
+  const n = names();
   if (st.phase === 'roundEnd' || st.phase === 'gameOver') return ui.showLast ? '' : `<div class="btns"><button class="primary" data-act="show-result">النتيجة</button></div>`;
   if (!a) return '';
-  if (!cfg.humans[a.seat]) {
+  if (a.seat !== ui.viewSeat || !cfg.humans[a.seat]) {
     const what = { bid: 'بيفكّر بالطلب', trump: 'بيختار الطرنيب', play: 'بيلعب', contract: 'بيختار العقد', double: 'بيقرر الدبل', trex: 'بينزّل' }[a.kind];
     return `<div class="msg dim">${esc(n[a.seat])} ${what}<span class="dots"><i></i><i></i><i></i></span></div>`;
   }
-  if (a.seat !== ui.viewSeat) return '';
   const pick = ui.sel ? 'اضغط عليها كمان مرة لتنزّلها' : null;
   if (cfg.game === 'tarneeb') {
     if (a.kind === 'bid') {
@@ -531,7 +947,7 @@ const sheet = (title, body, btns = '<button class="primary" data-act="close">ت�
 function modalHTML() {
   if (ui.modal) return ui.modal();
   if (ui.screen !== 'game' || !st) return '';
-  if (humanCount() > 1 && !ui.ready) {
+  if (passMode() && !ui.ready) {
     const n = cfg.names[ui.viewSeat];
     return `<div class="modal cover"><div class="sheet center-sheet"><div class="big-ico">🔄</div><h2>دور ${esc(n)}</h2><p>مرّر الجهاز لـ${esc(n)} وما حدا يطّلع 😄</p><div class="btns"><button class="primary" data-act="ready">أنا ${esc(n)}، ورجيني ورقي</button></div></div></div>`;
   }
@@ -540,16 +956,20 @@ function modalHTML() {
 }
 
 function resultHTML() {
-  const n = cfg.names;
+  const n = names();
   const over = st.phase === 'gameOver';
-  const nextBtn = over ? '<button class="primary" data-act="again">لعبة جديدة</button><button data-act="home">الرئيسية</button>' : `<button class="primary" data-act="next">${cfg.game === 'tarneeb' ? 'الجولة الجاية' : 'العقد الجاي'}</button>`;
+  const guest = cfg.net === 'guest';
+  const nextBtn = over
+    ? (guest ? '<span class="hint">بستنّى صاحب الغرفة يبلّش لعبة جديدة…</span>' : '<button class="primary" data-act="again">لعبة جديدة</button>') + '<button data-act="home">الرئيسية</button>'
+    : `<button class="primary" data-act="next">${cfg.game === 'tarneeb' ? 'الجولة الجاية' : 'العقد الجاي'}</button>`;
   const btns = nextBtn + '<button data-act="log">الحساب</button><button class="ghost" data-act="hide-result">شوف الطاولة</button>';
   if (cfg.game === 'tarneeb') {
     const r = st.lastRound;
-    const [tA, tB] = teamNames();
-    const title = over ? `🏆 ${st.winner === 0 ? esc(tA) : esc(tB)} ربحوا!` : (r.made ? '✓ جابوها' : '✗ ما جابوها');
+    const tn = teamNames();
+    const title = over ? `🏆 ${esc(tn[st.winner])} ربحوا!` : (r.made ? '✓ جابوها' : '✗ ما جابوها');
+    const order = [ui.viewSeat % 2, 1 - (ui.viewSeat % 2)];
     const body = `<p class="lead">${esc(n[r.bidder])} طلب <b>${r.bid}</b> ${SUIT_SYMBOL[r.trump]} وجاب فريقه <b>${r.tricks[r.bidder % 2]}</b> لمّات</p>
-      <div class="score-row"><div class="sc us"><small>${esc(tA)}</small><b>${st.scores[0]}</b><span>${num(r.points[0])}</span></div><div class="sc them"><small>${esc(tB)}</small><b>${st.scores[1]}</b><span>${num(r.points[1])}</span></div></div>
+      <div class="score-row">${order.map((t) => `<div class="sc ${teamCls(t)}"><small>${esc(tn[t])}</small><b>${st.scores[t]}</b><span>${num(r.points[t])}</span></div>`).join('')}</div>
       <p class="hint center">بنخلص على ${st.target}</p>`;
     return sheet(title, body, btns, over ? 'win-sheet' : '');
   }
@@ -561,19 +981,34 @@ function resultHTML() {
 }
 
 function logModal() {
-  const n = cfg.names;
+  const n = names();
   if (cfg.game === 'tarneeb') {
+    const tn = teamNames();
     const rows = st.history.map((h) => `<tr><td>${h.round}</td><td>${esc(n[h.bidder])} ${h.bid} ${SUIT_SYMBOL[h.trump]}</td><td class="n">${h.tricks[0]}–${h.tricks[1]}</td><td class="n">${num(h.points[0])}</td><td class="n">${num(h.points[1])}</td></tr>`).join('');
-    return sheet('الحساب', `<table><tr><th>#</th><th>الطلب</th><th>لمّات</th><th>${teamNames()[0]}</th><th>${teamNames()[1]}</th></tr>${rows}<tr><th colspan="3">المجموع</th><th class="n">${st.scores[0]}</th><th class="n">${st.scores[1]}</th></tr></table>`);
+    return sheet('الحساب', `<table><tr><th>#</th><th>الطلب</th><th>لمّات</th><th>${tn[0]}</th><th>${tn[1]}</th></tr>${rows}<tr><th colspan="3">المجموع</th><th class="n">${st.scores[0]}</th><th class="n">${st.scores[1]}</th></tr></table>`);
   }
   const rows = st.history.map((h) => `<tr><td>${X.CONTRACT_NAME[h.contract]}<br><small>${esc(n[h.owner])}</small></td>${h.points.map((p) => `<td class="n">${num(p)}</td>`).join('')}</tr>`).join('');
   return sheet('الحساب', `<table><tr><th>العقد</th>${n.map((x) => `<th>${esc(x)}</th>`).join('')}</tr>${rows}<tr><th>المجموع</th>${st.scores.map((s) => `<th class="n">${s}</th>`).join('')}</tr></table>`);
 }
 
-const menuModal = () => sheet('القائمة', '<p>اللعبة محفوظة على الجهاز، وبتقدر تكمّلها بعدين من الرئيسية.</p>',
-  '<button data-act="log">الحساب</button><button data-act="rules">القواعد</button><button data-act="home">الرئيسية</button><button class="primary" data-act="close">رجوع للعب</button>');
+function menuModal() {
+  const msg = !cfg.net ? 'اللعبة محفوظة على الجهاز، وبتقدر تكمّلها بعدين من الرئيسية.'
+    : cfg.net === 'host' ? 'إنت صاحب الغرفة: إذا رحت عالرئيسية بتسكّر الغرفة عند الكل.' : 'إذا رحت عالرئيسية بتطلع من الغرفة والكمبيوتر بيكمّل محلك.';
+  return sheet('القائمة', `<p>${msg}</p>`,
+    '<button data-act="log">الحساب</button><button data-act="rules">القواعد</button><button data-act="home">الرئيسية</button><button class="primary" data-act="close">رجوع للعب</button>');
+}
 
 function closeModal() { ui.modal = null; ui.screen === 'game' ? update() : render(); }
+
+function goHome() {
+  clearTimeout(timer);
+  if (cfg && cfg.net === 'host') closeRoom();
+  if (net.host || net.pc) leaveRoom();
+  if (ui.screen === 'lobby') closeRoom();
+  if (cfg && cfg.net) { cfg = null; st = null; }
+  ui.modal = null; ui.invite = null; ui.screen = 'home';
+  render();
+}
 
 // ───── الأحداث ─────
 $app.addEventListener('click', (e) => {
@@ -581,53 +1016,84 @@ $app.addEventListener('click', (e) => {
   if (!t) return;
   const d = t.dataset;
   switch (d.act) {
-    case 'close-bg': if (e.target === t && ui.modal) closeModal(); return;
+    case 'close-bg': if (e.target === t && ui.modal && ui.modal !== inviteModal) closeModal(); return;
     case 'close': return closeModal();
     case 'rules': ui.modal = () => sheet('القواعد', RULES_HTML); return ui.screen === 'game' ? update() : render();
     case 'menu': ui.modal = menuModal; return update();
     case 'log': ui.modal = logModal; return update();
     case 'show-result': ui.hideResult = false; return update();
     case 'hide-result': ui.hideResult = true; return update();
-    case 'home': clearTimeout(timer); ui.modal = null; ui.screen = 'home'; return render();
+    case 'home': return goHome();
     case 'resume': return resume();
     case 'setup':
       ui.setup = { game: d.game, variant: d.variant || null, target: prefs.target, doubling: prefs.doubling, humans: prefs.humans };
       ui.screen = 'setup'; return render();
     case 'opt': {
+      if ($('my-name')) prefs.name = cleanName($('my-name').value);
       ui.setup[d.k] = d.v === 'true' ? true : d.v === 'false' ? false : Number(d.v);
       return render();
     }
     case 'start':
-      prefs = { target: ui.setup.target, doubling: ui.setup.doubling, humans: ui.setup.humans };
+      prefs = { ...prefs, target: ui.setup.target, doubling: ui.setup.doubling, humans: ui.setup.humans };
       store.set(PREF_KEY, prefs);
       return startGame(ui.setup);
-    case 'again': ui.modal = null; ui.hideResult = false; return startGame({ game: cfg.game, variant: cfg.variant, target: cfg.target, doubling: cfg.doubling, humans: humanCount() });
+    case 'again':
+      ui.modal = null; ui.hideResult = false;
+      if (cfg.net === 'host') { ui.lobby = { ...ui.lobby }; return startNetGame(); }
+      return startGame({ game: cfg.game, variant: cfg.variant, target: cfg.target, doubling: cfg.doubling, humans: humanCount() });
     case 'ready': ui.ready = true; ui.dealing = true; return go();
-    case 'bid': return act(() => T.placeBid(st, ui.viewSeat, Number(d.v)));
-    case 'trump': return act(() => T.chooseTrump(st, ui.viewSeat, d.v));
-    case 'contract': return act(() => X.chooseContract(st, ui.viewSeat, d.v));
+    // الشبكة
+    case 'net': if (ui.screen === 'lobby') closeRoom(); leaveRoom(); ui.screen = 'net'; return render();
+    case 'net-setup':
+      ui.setup = { game: d.game, variant: d.variant || null, target: prefs.target, doubling: prefs.doubling, net: true };
+      ui.screen = 'setup'; return render();
+    case 'net-open': return openRoom();
+    case 'net-close': closeRoom(); ui.screen = 'net'; return render();
+    case 'net-start': cancelInvite(); return startNetGame();
+    case 'net-join': return openJoin();
+    case 'invite': return startInvite(Number(d.seat));
+    case 'kick': {
+      const s = Number(d.seat);
+      const p = net.peers[s];
+      if (p) { p.link.send({ t: 'bye' }); p.gone = true; p.link.close(); net.peers[s] = null; }
+      sendLobby(); return render();
+    }
+    case 'inv-cancel': cancelInvite(); return render();
+    case 'inv-scan': if (ui.invite) ui.invite = { ...ui.invite, step: 'scan' }; return render();
+    case 'paste-ok': {
+      const v = ($('paste')?.value || '').trim();
+      if (v) onScanned(v);
+      return;
+    }
+    case 'copy': {
+      const ta = document.querySelector('.code-text');
+      if (!ta) return;
+      ta.select();
+      (navigator.clipboard ? navigator.clipboard.writeText(ta.value) : Promise.reject()).then(() => toast('انسخ ✓'), () => { try { document.execCommand('copy'); toast('انسخ ✓'); } catch { /* */ } });
+      return;
+    }
+    // اللعب
+    case 'bid': return dispatch({ k: 'bid', v: Number(d.v) });
+    case 'trump': return dispatch({ k: 'trump', v: d.v });
+    case 'contract': return dispatch({ k: 'contract', v: d.v });
     case 'dbl': ui.dbl = ui.dbl.includes(d.v) ? ui.dbl.filter((x) => x !== d.v) : [...ui.dbl, d.v]; return update();
     case 'dbl-ok': {
       const cards = X.doublable(st, ui.viewSeat).filter((c) => ui.dbl.includes(cid(c)));
       ui.dbl = [];
-      return act(() => X.declareDoubles(st, ui.viewSeat, cards));
+      return dispatch({ k: 'double', cards });
     }
-    case 'next': ui.hideResult = false; return act(() => (cfg.game === 'tarneeb' ? T.nextRound(st) : X.nextContract(st)));
+    case 'next': ui.hideResult = false; return dispatch({ k: 'next' });
     case 'card': {
       if (t.disabled) return;
       if (ui.sel !== d.id) { ui.sel = d.id; ui.err = ''; return update(); }
       const c = st.hands[ui.viewSeat].find((x) => cid(x) === d.id);
-      const seat = ui.viewSeat;
-      const ev = { seat, card: c };
-      if (cfg.game === 'tarneeb') return act(() => T.playCard(st, seat, c), ev);
-      if (st.phase === 'trex') return act(() => X.trexPlay(st, seat, c), ev);
-      return act(() => X.playCard(st, seat, c), ev);
+      return dispatch({ k: 'play', card: c }, { seat: ui.viewSeat, card: c });
     }
   }
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && ui.modal) closeModal();
+  if (e.key === 'Escape' && ui.modal && ui.modal !== inviteModal) closeModal();
 });
 
 let resizeT = null;
@@ -637,7 +1103,7 @@ window.addEventListener('resize', () => {
 });
 
 // ───── البداية ─────
-if (FAST) window.__shadda = { ui: () => ui, st: () => st, go: () => go() }; // للفحص الآلي بس
+if (FAST) window.__shadda = { ui: () => ui, st: () => st, cfg: () => cfg, go: () => go(), net }; // للفحص الآلي بس
 render();
 (window.requestIdleCallback || ((f) => setTimeout(f, 300)))(() => preloadAll());
 
