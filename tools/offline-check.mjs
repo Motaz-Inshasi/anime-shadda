@@ -45,7 +45,8 @@ try {
   await send('Page.navigate', { url: BASE });
   await sleep(LIVE ? 6000 : 3000);
   const ready = await evaluate(`navigator.serviceWorker.ready.then(async () => ({ ctrl: !!navigator.serviceWorker.controller, caches: await caches.keys(), n: (await (await caches.open((await caches.keys())[0])).keys()).length }))`);
-  check('service worker شغّال وخزّن الملفات', ready && ready.n >= 18, JSON.stringify(ready));
+  const expected = (fs.readFileSync(path.join(root, 'sw.js'), 'utf8').match(/^\s*'\.\/[^']*',?$/gm) || []).length;
+  check('service worker شغّال وخزّن الملفات', ready && ready.n === expected, `${JSON.stringify(ready)} expected=${expected}`);
 
   // اقطع: طفّي السيرفر وفعّل وضع الأوفلاين
   server.kill();
@@ -59,7 +60,7 @@ try {
   await send('Page.reload', { ignoreCache: false });
   await sleep(2500);
   const title = await evaluate('document.querySelector("h1")?.textContent');
-  check('الصفحة فتحت بدون نت', title === 'شدّة أنمي', String(title));
+  check('الصفحة فتحت بدون نت', title === 'شدّة', String(title));
   const hand = await evaluate(`(async () => {
     document.querySelector('[data-act=setup][data-game=tarneeb]').click();
     document.querySelector('[data-act=start]').click();
