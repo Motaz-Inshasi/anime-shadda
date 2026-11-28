@@ -57,11 +57,11 @@ try {
   const hand = await evaluate(`(async () => {
     document.querySelector('[data-act=setup][data-game=tarneeb]').click();
     document.querySelector('[data-act=start]').click();
-    await new Promise(r => setTimeout(r, 400));
-    return document.querySelectorAll('.hand .card img').length;
+    await new Promise(r => setTimeout(r, 900));
+    return document.querySelectorAll('#g-hand .hc img').length;
   })()`);
   check('لعبة طرنيب بلشت بدون نت (13 ورقة بالإيد)', hand === 13, String(hand));
-  const imgsOk = await evaluate(`[...document.querySelectorAll('.hand img')].every(i => i.complete && i.naturalWidth > 0)`);
+  const imgsOk = await evaluate(`[...document.querySelectorAll('#g-hand .hc img')].every(i => i.complete && i.naturalWidth > 0)`);
   check('صور الورق ظاهرة', imgsOk === true);
 
   const external = urls.filter((u) => /^(https?|wss?):/.test(u) && !u.startsWith(`http://localhost:${PORT}`));
