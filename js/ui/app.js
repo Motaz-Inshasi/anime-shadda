@@ -1,14 +1,13 @@
 // الواجهة: بتعرض الحالة وبتنادي منطق اللعبة. ما في أي طلب للنت ولا تتبع.
 // الأداء: شاشة اللعب بتنبني مرة وحدة، وبعدين بس الأجزاء اللي تغيّرت بتتحدّث (الإيد واللمّة بمفاتيح).
 // الحركة: transform/opacity بس (Web Animations)، وبتنطفي مع prefers-reduced-motion.
-import { cardURL, setPhotos, preloadAll } from '../cards/art.js';
+import { cardURL, preloadAll } from '../cards/art.js';
 import { SUIT_NAME, SUIT_SYMBOL, SUITS, sortHand, cid } from '../core/cards.js';
 import * as T from '../games/tarneeb.js';
 import * as X from '../games/trex.js';
 import * as TA from '../ai/tarneebAI.js';
 import * as XA from '../ai/trexAI.js';
 import { RULES_HTML } from './rules.js';
-import { PHOTO_KEYS, loadPhotos, savePhoto, deletePhoto, fileToCardImage, exportPack, parsePack } from './photos.js';
 
 const SAVE_KEY = 'shadda.save.v1';
 const PREF_KEY = 'shadda.prefs.v1';
@@ -28,7 +27,6 @@ const store = {
 };
 
 let prefs = { target: 31, doubling: true, humans: 1, ...(store.get(PREF_KEY) || {}) };
-let photos = {};
 let cfg = null;
 let st = null;
 let ui = { screen: 'home', setup: null, sel: null, showLast: false, viewSeat: 0, ready: true, dbl: [], modal: null, err: '', dealing: false, busy: false };
@@ -235,7 +233,6 @@ function render() {
   }
   if (ui.screen === 'home') $app.innerHTML = homeHTML();
   else if (ui.screen === 'setup') $app.innerHTML = setupHTML();
-  else if (ui.screen === 'photos') $app.innerHTML = photosHTML();
   $app.insertAdjacentHTML('beforeend', `<div id="g-modal">${ui.modal ? ui.modal() : ''}</div>`);
 }
 
@@ -245,12 +242,12 @@ function homeHTML() {
   const fan = [{ s: 'S', r: 14 }, { s: 'H', r: 13 }, { s: 'D', r: 12 }, { s: 'C', r: 11 }];
   return `<div class="home">
     <div class="logo"><div class="fan">${fan.map((c, i) => `<span style="--i:${i}">${img(c)}</span>`).join('')}</div>
-      <h1>شدّة أنمي</h1><p>طرنيب وتركس — بتشتغل بدون نت</p></div>
+      <h1>شدّة</h1><p>طرنيب وتركس — بتشتغل بدون نت</p></div>
     ${saved && saved.cfg ? `<button class="big-btn primary" data-act="resume"><b>كمّل اللعبة</b><small>${what} — من وين ما وقفت</small></button>` : ''}
     <button class="big-btn" data-act="setup" data-game="tarneeb"><span class="ico">♠</span><b>طرنيب</b><small>فريقين متقابلين، مزايدة وطرنيب</small></button>
     <button class="big-btn" data-act="setup" data-game="trex" data-variant="kingdoms"><span class="ico red">♥</span><b>تركس ممالك</b><small>فرادى، 4 ممالك × 5 عقود</small></button>
     <button class="big-btn" data-act="setup" data-game="trex" data-variant="complex"><span class="ico red">♦</span><b>تركس كومبلكس</b><small>فرادى، 4 ممالك × عقدين</small></button>
-    <div class="home-links"><button class="link-btn" data-act="photos">🖼️ صور الكروت</button><button class="link-btn" data-act="rules">📖 القواعد</button></div>
+    <div class="home-links"><button class="link-btn" data-act="rules">📖 القواعد</button></div>
   </div>`;
 }
 
@@ -269,24 +266,6 @@ function setupHTML() {
     <div class="field"><span class="lbl">مين بيلعب؟</span>${seg('humans', s.humans, [[1, 'أنا والكمبيوتر'], [2, '2 لاعبين'], [3, '3 لاعبين'], [4, '4 لاعبين']])}
       <div class="hint">${pass ? `جهاز واحد بيتمرّر: ${s.humans} لاعبين على نفس الجوال${s.game === 'tarneeb' && s.humans === 2 ? ' (شركاء)' : ''}، والباقي كمبيوتر. قبل كل دور بتطلع شاشة "مرّر الجهاز" عشان ما حدا يشوف ورق غيره.` : 'إنت تحت، و3 خصوم كمبيوتر.'}</div></div>
     <button class="big-btn primary" data-act="start"><b>يلا نلعب</b></button>
-    <button class="link-btn" data-act="home">رجوع</button>
-  </div>`;
-}
-
-function photosHTML() {
-  const has = Object.keys(photos).length;
-  const tiles = PHOTO_KEYS.map((k) => {
-    const c = { s: k[0], r: Number(k.slice(1)) };
-    return `<div class="ph-tile">${img(c)}<div class="ph-name">${esc(cardName(c))}</div>
-      <div class="ph-btns"><label class="mini-btn">صورة<input type="file" accept="image/*" data-photo="${k}" class="vh"></label>${photos[k] ? `<button class="mini-btn ghost" data-act="ph-del" data-k="${k}" aria-label="رجّع الرسمة">↺</button>` : ''}</div></div>`;
-  }).join('');
-  return `<div class="home photos">
-    <h2>صور الكروت</h2>
-    <p class="hint">اختار صورة من جوالك لأي شب أو بنت أو شيخ أو آص، واللعبة بتقصّها على مقاس الورقة. الصور بتضل على هالجهاز بس وما بتطلع لأي مكان.</p>
-    <div class="ph-grid">${tiles}</div>
-    <div class="field"><span class="lbl">شارك الصور مع أصحابك</span>
-      <div class="btns">${has ? '<button data-act="ph-export">تصدير ملف الصور</button>' : ''}<label class="btn-like">استيراد ملف<input type="file" accept=".json,application/json" data-import="1" class="vh"></label></div>
-      <div class="hint">التصدير بيعمل ملف واحد بتبعته على الواتساب أو البلوتوث، وصاحبك بيستورده من هون.</div></div>
     <button class="link-btn" data-act="home">رجوع</button>
   </div>`;
 }
@@ -446,15 +425,29 @@ function updateHand() {
     ? st.hands[seat].map((_, i) => ({ id: 'b' + i, c: null }))
     : sortHand(st.hands[seat], cfg.game === 'tarneeb' ? st.trump : null).map((c) => ({ id: cid(c), c }));
 
+  // الجوال: صفّين ورق كبار (الصف التاني بيغطّي تحت الأول، والزاوية فيها الرقم بتضل ظاهرة)
+  // اللابتوب: صف واحد.
   const W = box.clientWidth || 360;
-  const cw = Math.round(Math.max(58, Math.min(104, W * 0.19)));
-  box.style.setProperty('--cw', `${cw}px`);
   const n = list.length;
-  const mid = (n - 1) / 2;
-  const tilt = W < 600 ? 1.2 : 0.9;
-  // الدوران بيبعّد الطرفين لبرّا، فبنحسب حسابه عشان المروحة ما تطلع برّا الشاشة
-  const swing = Math.sin((mid * tilt * Math.PI) / 180) * cw * 1.4 * 1.4;
-  const step = n > 1 ? Math.min(cw * 0.66, (W - cw - 12 - 2 * swing) / (n - 1)) : 0;
+  const two = W < 700 && n > 7;
+  const cw = Math.round(two ? Math.min(118, W * 0.27) : Math.min(124, Math.max(80, W * 0.105)));
+  const ch = cw * 1.4;
+  const rowGap = Math.round(ch * 0.42);
+  box.style.setProperty('--cw', `${cw}px`);
+  box.style.height = `${Math.round(ch + (two ? rowGap : 0) + 22)}px`;
+  const rows = two ? [list.slice(0, Math.ceil(n / 2)), list.slice(Math.ceil(n / 2))] : [list];
+  const pos = new Map();
+  rows.forEach((row, ri) => {
+    const k = row.length;
+    const step = k > 1 ? Math.min(cw * (two ? 0.78 : 0.7), (W - cw - 16) / (k - 1)) : 0;
+    const mid = (k - 1) / 2;
+    row.forEach((x, i) => pos.set(x.id, {
+      x: (i - mid) * step,
+      y: two && ri === 0 ? -rowGap : 0,
+      r: (i - mid) * (two ? 0.6 : 0.5),
+      z: ri * 20 + i + 1,
+    }));
+  });
 
   const want = new Set(list.map((x) => x.id));
   for (const el of [...box.children]) if (!want.has(el.dataset.id)) el.remove();
@@ -470,19 +463,20 @@ function updateHand() {
       if (x.c) el.setAttribute('aria-label', cardName(x.c));
     }
     if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
-    const off = i - mid;
+    const p = pos.get(x.id);
+    const off = p.r;
     const ok = legal.has(x.id);
     const sel = ui.sel === x.id;
     el.className = `hc${myTurn && !ok ? ' off' : ''}${sel ? ' sel' : ''}${myTurn && ok ? ' ok' : ''}`;
     el.disabled = !ok;
-    el.style.zIndex = String(i + 1);
-    el.style.transform = `translateX(${(off * step).toFixed(1)}px) translateY(${(off * off * (W < 600 ? 0.4 : 0.3) + (sel ? -26 : 0)).toFixed(1)}px) rotate(${(off * tilt).toFixed(2)}deg)`;
+    el.style.zIndex = String(sel ? 99 : p.z);
+    el.style.transform = `translate(${p.x.toFixed(1)}px, ${(p.y + (sel ? -Math.round(ch * 0.22) : 0)).toFixed(1)}px) rotate(${p.r.toFixed(2)}deg)`;
     if (fresh && dealFrom) {
       const inner = el.firstChild;
       requestAnimationFrame(() => {
         const b = center(inner.getBoundingClientRect()), f = center(dealFrom);
         inner.animate(
-          [{ transform: `translate(${f.x - b.x}px, ${f.y - b.y}px) rotate(${-off * 8}deg) scale(.6)`, opacity: 0 }, { transform: 'none', opacity: 1 }],
+          [{ transform: `translate(${f.x - b.x}px, ${f.y - b.y}px) rotate(${-off * 6}deg) scale(.6)`, opacity: 0 }, { transform: 'none', opacity: 1 }],
           { duration: 420, delay: i * 35, easing: 'cubic-bezier(.2,.75,.25,1)', fill: 'backwards' },
         );
       });
@@ -595,9 +589,6 @@ $app.addEventListener('click', (e) => {
     case 'show-result': ui.hideResult = false; return update();
     case 'hide-result': ui.hideResult = true; return update();
     case 'home': clearTimeout(timer); ui.modal = null; ui.screen = 'home'; return render();
-    case 'photos': ui.modal = null; ui.screen = 'photos'; return render();
-    case 'ph-del': return deletePhoto(d.k).catch(() => {}).then(() => { delete photos[d.k]; setPhotos(photos); render(); });
-    case 'ph-export': return exportPack(photos);
     case 'resume': return resume();
     case 'setup':
       ui.setup = { game: d.game, variant: d.variant || null, target: prefs.target, doubling: prefs.doubling, humans: prefs.humans };
@@ -635,29 +626,6 @@ $app.addEventListener('click', (e) => {
   }
 });
 
-// اختيار صورة أو استيراد ملف
-$app.addEventListener('change', async (e) => {
-  const inp = e.target;
-  if (!(inp instanceof HTMLInputElement) || !inp.files || !inp.files[0]) return;
-  const file = inp.files[0];
-  try {
-    if (inp.dataset.photo) {
-      const data = await fileToCardImage(file);
-      await savePhoto(inp.dataset.photo, data);
-      photos = { ...photos, [inp.dataset.photo]: data };
-    } else if (inp.dataset.import) {
-      const got = parsePack(await file.text());
-      for (const [k, v] of Object.entries(got)) await savePhoto(k, v);
-      photos = { ...photos, ...got };
-    }
-    setPhotos(photos);
-  } catch (err) {
-    console.warn(err);
-    alert('ما زبطت الصورة/الملف. جرّب صورة تانية.');
-  }
-  render();
-});
-
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && ui.modal) closeModal();
 });
@@ -671,13 +639,7 @@ window.addEventListener('resize', () => {
 // ───── البداية ─────
 if (FAST) window.__shadda = { ui: () => ui, st: () => st, go: () => go() }; // للفحص الآلي بس
 render();
-loadPhotos().then((p) => {
-  photos = p;
-  if (Object.keys(p).length) { setPhotos(p); render(); }
-}).finally(() => {
-  const idle = window.requestIdleCallback || ((f) => setTimeout(f, 300));
-  idle(() => preloadAll());
-});
+(window.requestIdleCallback || ((f) => setTimeout(f, 300)))(() => preloadAll());
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
