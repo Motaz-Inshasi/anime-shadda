@@ -32,6 +32,8 @@ npm install
 npm test                                   # منطق اللعبتين + الخلط (Vitest)
 node tools/offline-check.mjs "<مسار Edge أو Chrome>"   # فحص الأوفلاين بمتصفح حقيقي
 node tools/net-check.mjs "<مسار Edge أو Chrome>" [tarneeb|kingdoms|complex]   # جوالين بيلعبوا مع بعض
+node tools/ui-check.mjs "<مسار Edge أو Chrome>"   # لوحة التركس وما في شي فوق بعضه، 375 و1280
+node tools/update-check.mjs "<مسار Edge أو Chrome>"   # التحديث التلقائي لما تنزل نسخة جديدة
 ```
 
 ## البنية

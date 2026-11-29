@@ -1032,7 +1032,7 @@ function menuModal() {
   const msg = !cfg.net ? 'اللعبة محفوظة على الجهاز، وبتقدر تكمّلها بعدين من الرئيسية.'
     : cfg.net === 'host' ? 'إنت صاحب الغرفة: إذا رحت عالرئيسية بتسكّر الغرفة عند الكل.' : 'إذا رحت عالرئيسية بتطلع من الغرفة والكمبيوتر بيكمّل محلك.';
   return sheet('القائمة', `<p>${msg}</p>`,
-    '<button data-act="log">الحساب</button><button data-act="rules">القواعد</button><button data-act="home">الرئيسية</button><button class="primary" data-act="close">رجوع للعب</button>');
+    `${updateReady ? '<button data-act="update">✨ حدّث للنسخة الجديدة</button>' : ''}<button data-act="log">الحساب</button><button data-act="rules">القواعد</button><button data-act="home">الرئيسية</button><button class="primary" data-act="close">رجوع للعب</button>`);
 }
 
 function closeModal() { ui.modal = null; ui.screen === 'game' ? update() : render(); }
@@ -1044,6 +1044,7 @@ function goHome() {
   if (ui.screen === 'lobby') closeRoom();
   if (cfg && cfg.net) { cfg = null; st = null; }
   ui.modal = null; ui.invite = null; ui.screen = 'home';
+  if (updateReady && !busy()) return location.reload(); // رجعت عالرئيسية: وقت مناسب للتحديث
   render();
 }
 
@@ -1063,6 +1064,7 @@ $app.addEventListener('click', (e) => {
     case 'home': return goHome();
     case 'resume': return resume();
     case 'install': return install();
+    case 'update': return doUpdate();
     case 'setup':
       ui.setup = { game: d.game, variant: d.variant || null, target: prefs.target, doubling: prefs.doubling, humans: prefs.humans };
       ui.screen = 'setup'; return render();
@@ -1145,6 +1147,36 @@ if (FAST) window.__shadda = { ui: () => ui, st: () => st, cfg: () => cfg, go: ()
 render();
 (window.requestIdleCallback || ((f) => setTimeout(f, 300)))(() => preloadAll());
 
+// ───── التحديث التلقائي ─────
+// لما تنزل نسخة جديدة: إذا إنت مش بنص لعبة بنحدّث على طول، وإلا بنطلّع زر «حدّث» وإنت بتقرر.
+let updateReady = false;
+const busy = () => !(ui.screen === 'home' || (ui.screen === 'setup' && !ui.setup?.net)) || !!(net.host || net.pc);
+function doUpdate() {
+  if (cfg && cfg.net && st && st.phase !== 'gameOver' && !confirm('التحديث رح يطلّعك من الغرفة. بدك تحدّث هلّق؟')) return;
+  location.reload();
+}
+function onUpdate() {
+  if (!busy()) return location.reload();
+  updateReady = true;
+  if ($('upd')) return;
+  const b = document.createElement('div');
+  b.id = 'upd'; b.className = 'update-bar'; b.setAttribute('role', 'status');
+  b.innerHTML = '<span>✨ في نسخة جديدة</span><button class="go">حدّث</button><button class="x" aria-label="بعدين">✕</button>';
+  b.querySelector('.go').onclick = doUpdate;
+  b.querySelector('.x').onclick = () => b.remove(); // بتضل بالقائمة
+  document.body.appendChild(b);
+  if (ui.modal === menuModal) update();
+}
+
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+  let ctrl = navigator.serviceWorker.controller; // أول تنزيل للعبة (ما في نسخة قبلها) مش تحديث
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    const was = ctrl;
+    ctrl = navigator.serviceWorker.controller;
+    if (was && !updateReady) onUpdate();
+  });
+  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').then((reg) => {
+    // التطبيق بيضل مفتوح بالخلفية أيام: كل ما يرجع قدامك بنشيّك إذا في نسخة جديدة
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+  }).catch(() => {}));
 }
