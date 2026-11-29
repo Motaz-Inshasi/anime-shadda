@@ -56,6 +56,8 @@ async function start(w, h, url) {
 }
 
 // العناصر اللي ما لازم تتداخل مع بعض (الشي الظاهر بس)
+const i0msg = (mine) => { if (!mine) check('لقينا لعبة المملكة الأولى فيها إلنا', false); return mine; };
+
 const OVERLAPS = `(() => {
   // الورقة وهي طايرة (حركة) مسموح تمرق فوق اللاعب؛ بنفحص بس الأشياء الواقفة
   const moving = (e) => e.getAnimations && e.getAnimations({ subtree: true }).some((a) => a.playState === 'running' || a.playState === 'finished' && a.effect && a.effect.getComputedTiming().fill === 'forwards');
@@ -95,9 +97,17 @@ try {
 
   // ───── 1) التركس ─────
   for (const [w, h, tag] of [[375, 812, '375'], [1280, 800, '1280']]) {
-    await start(w, h, '?fast');
-    await page.ev(`document.querySelector('[data-act=setup][data-variant=kingdoms]').click(); document.querySelector('[data-act=start]').click(); true`);
-    await waitFor(`!!document.querySelector('[data-act=contract][data-v=trex]')`);
+    // المملكة الأولى لِلّي معه 7♥: بنعيد لحد ما تطلع إلنا (كرسي 0) عشان نختار التركس
+    let mine = false;
+    for (let i = 0; i < 30 && !mine; i++) {
+      await start(w, h, '?fast');
+      await page.ev(`document.querySelector('[data-act=setup][data-variant=kingdoms]').click(); document.querySelector('[data-act=start]').click(); true`);
+      await waitFor(`!!window.__shadda && !!window.__shadda.st()`, 5000);
+      const own = await page.ev(`(() => { const s = window.__shadda.st(); return { owner: s.owner, seven: s.hands.findIndex(h => h.some(c => c.s === 'H' && c.r === 7)) }; })()`);
+      if (i === 0) check(`[${tag}] صاحب المملكة الأولى هو اللي معه 7♥`, own.owner === own.seven, JSON.stringify(own));
+      mine = own.owner === 0;
+    }
+    if (i0msg(mine)) await waitFor(`!!document.querySelector('[data-act=contract][data-v=trex]')`);
     await page.ev(`document.querySelector('[data-act=contract][data-v=trex]').click(); true`);
     const boardShown = await waitFor(`getComputedStyle(document.getElementById('g-board')).display !== 'none'`);
     check(`[${tag}] لوحة التركس ظاهرة وقت التركس`, !!boardShown);

@@ -85,7 +85,7 @@ function save() {
 }
 
 function newState(c) {
-  return c.game === 'tarneeb' ? T.newTarneeb({ target: c.target, dealer: 3 }) : X.newTrex({ variant: c.variant, doubling: c.doubling, owner: 0 });
+  return c.game === 'tarneeb' ? T.newTarneeb({ target: c.target, dealer: 3 }) : X.newTrex({ variant: c.variant, doubling: c.doubling });
 }
 
 function startGame(setup) {
@@ -934,6 +934,9 @@ function updateHand() {
   });
 }
 
+// أول عقد بأول مملكة: صاحبها هو اللي معه سبعة الكبة
+const firstKingdom = () => cfg.game === 'trex' && st.kingdomsDone === 0 && st.history.length === 0;
+
 function panelHTML() {
   if (ui.err) return `<div class="msg err">${esc(ui.err)}</div>`;
   if (passMode() && !ui.ready) return '';
@@ -943,7 +946,8 @@ function panelHTML() {
   if (!a) return '';
   if (a.seat !== ui.viewSeat || !cfg.humans[a.seat]) {
     const what = { bid: 'بيفكّر بالطلب', trump: 'بيختار الطرنيب', play: 'بيلعب', contract: 'بيختار العقد', double: 'بيقرر الدبل', trex: 'بينزّل' }[a.kind];
-    return `<div class="msg dim">${esc(n[a.seat])} ${what}<span class="dots"><i></i><i></i><i></i></span></div>`;
+    const seven = a.kind === 'contract' && firstKingdom() ? ` (معه 7<span class="red">♥</span>)` : '';
+    return `<div class="msg dim">${esc(n[a.seat])}${seven} ${what}<span class="dots"><i></i><i></i><i></i></span></div>`;
   }
   const pick = ui.sel ? 'اضغط عليها كمان مرة لتنزّلها' : null;
   if (cfg.game === 'tarneeb') {
@@ -960,7 +964,7 @@ function panelHTML() {
   }
   if (a.kind === 'contract') {
     const desc = { ltoosh: 'كل لمّة -15', banat: 'كل بنت -25', dinari: 'كل ديناري -10', sheikh: 'الشيخ -75', trex: '+200 للأول', complex: 'كل العقوبات' };
-    return `<div class="msg">مملكتك — شوف ورقك واختار العقد</div><div class="btns">${st.left.map((k) => `<button class="contract" data-act="contract" data-v="${k}"><b>${X.CONTRACT_NAME[k]}</b><small>${desc[k]}</small></button>`).join('')}</div>`;
+    return `<div class="msg">${firstKingdom() ? 'معك 7<span class="red">♥</span> — المملكة الأولى إلك. ' : 'مملكتك — '}شوف ورقك واختار العقد</div><div class="btns">${st.left.map((k) => `<button class="contract" data-act="contract" data-v="${k}"><b>${X.CONTRACT_NAME[k]}</b><small>${desc[k]}</small></button>`).join('')}</div>`;
   }
   if (a.kind === 'double') {
     const opts = X.doublable(st, a.seat);

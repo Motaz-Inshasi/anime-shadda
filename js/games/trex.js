@@ -17,11 +17,17 @@ const isKingH = (c) => c.s === 'H' && c.r === 13;
 const hasQueens = (k) => k === 'banat' || k === 'complex';
 const hasKing = (k) => k === 'sheikh' || k === 'complex';
 
+// مين معه سبعة الكبة (7♥)
+export const sevenHeartsSeat = (hands) => hands.findIndex((h) => h.some((c) => c.s === 'H' && c.r === 7));
+
 // الورق بيتوزّع أول، وصاحب المملكة بيشوف إيده وبعدين بيختار العقد.
-export function newTrex({ variant = 'kingdoms', doubling = true, owner = 0 } = {}, rand32 = cryptoRand32) {
+// المملكة الأولى لِلّي معه سبعة الكبة بأول توزيعة (إلا إذا انحدد صاحبها صراحة، للاختبارات).
+export function newTrex({ variant = 'kingdoms', doubling = true, owner } = {}, rand32 = cryptoRand32) {
   if (!CONTRACTS[variant]) throw new Error('variant');
+  const hands = deal(rand32);
+  if (owner === undefined) owner = sevenHeartsSeat(hands);
   return {
-    hands: deal(rand32),
+    hands,
     game: 'trex', variant, doubling,
     scores: [0, 0, 0, 0],
     owner, kingdomsDone: 0,

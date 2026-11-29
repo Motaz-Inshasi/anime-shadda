@@ -19,8 +19,40 @@ describe('تركس: الممالك والعقود', () => {
     const s = X.newTrex({ variant: 'kingdoms' }, seeded(1));
     expect(s.left).toEqual(['ltoosh', 'banat', 'dinari', 'sheikh', 'trex']);
     expect(s.hands.map((h) => h.length)).toEqual([13, 13, 13, 13]);
-    expect(() => X.chooseContract(s, 1, 'ltoosh')).toThrow();
-    expect(() => X.chooseContract(s, 0, 'complex')).toThrow();
+    const other = (s.owner + 1) % 4;
+    expect(() => X.chooseContract(s, other, 'ltoosh')).toThrow();
+    expect(() => X.chooseContract(s, s.owner, 'complex')).toThrow();
+    expect(X.chooseContract(s, s.owner, 'ltoosh').contract).toBe('ltoosh');
+  });
+
+  it('المملكة الأولى لِلّي معه سبعة الكبة، بالنسختين', () => {
+    const seen = new Set();
+    for (let i = 1; i <= 40; i++) {
+      for (const variant of ['kingdoms', 'complex']) {
+        const s = X.newTrex({ variant }, seeded(i));
+        const holder = s.hands.findIndex((h) => h.some((c) => c.s === 'H' && c.r === 7));
+        expect(s.owner).toBe(holder);
+        expect(s.turn).toBe(holder);
+        expect(X.actor(s)).toEqual({ seat: holder, kind: 'contract' });
+        seen.add(holder);
+      }
+    }
+    expect(seen.size).toBe(4); // مش دايمًا نفس الكرسي
+  });
+
+  it('بعد أول مملكة، المملكة بتنتقل لليمين من صاحب سبعة الكبة', () => {
+    let s = X.newTrex({ variant: 'complex', doubling: false }, seeded(7));
+    const first = s.owner;
+    s = { ...s, left: ['trex'] };
+    // خلّص آخر عقد بالمملكة
+    s = X.chooseContract(s, first, 'trex');
+    for (let n = 0; n < 400 && s.phase === 'trex'; n++) {
+      const moves = X.trexMoves(s, s.turn);
+      s = moves.length ? X.trexPlay(s, s.turn, moves[0]) : X.trexPass(s, s.turn);
+    }
+    expect(s.phase).toBe('roundEnd');
+    expect(s.owner).toBe((first + 1) % 4);
+    expect(X.nextContract(s, seeded(8)).owner).toBe((first + 1) % 4); // التوزيعة الجديدة ما بتغيّر صاحب المملكة
   });
 
   it('كومبلكس: عقدين بس بكل مملكة', () => {
