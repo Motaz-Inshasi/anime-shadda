@@ -743,8 +743,27 @@ function update(ev = null) {
   if (trexBoard) updateBoard(ev, handBefore); else updateCenter(ev, handBefore);
   setHTML($('g-panel'), panelHTML());
   updateHand();
+  fitBoard();
   setHTML($('g-modal'), modalHTML());
   if (ui.dealing) { ui.dealing = false; dealFx(); }
+}
+
+// عقد التركس عالجوال: صفوف التنزيل الأربعة لازم تفوت بين صف اللاعبين فوق وكرسيك تحت.
+// على الجوالات القصيرة بنصغّر ورق الصفوف على قد المساحة (ومش أصغر من 28px).
+function fitBoard() {
+  const t = $('g-table'), b = $('g-board');
+  if (!t.classList.contains('trexmode') || innerWidth >= 700) {
+    if (t.style.getPropertyValue('--mw')) { t.style.removeProperty('--mw'); b.style.removeProperty('top'); }
+    return;
+  }
+  const tr = t.getBoundingClientRect();
+  const top = Math.max(...[1, 2, 3].map((r) => $(`g-s${r}`).getBoundingClientRect().bottom)) - tr.top + 6;
+  const bottom = $('g-s0').getBoundingClientRect().top - tr.top - 6;
+  const avail = bottom - top;
+  // 4 صفوف، كل صف ارتفاعه mw×1.4 + 10، وبيناتهم 6
+  const mw = Math.max(28, Math.min(40, Math.floor(((avail - 18) / 4 - 10) / 1.4)));
+  if (t.style.getPropertyValue('--mw') !== mw + 'px') t.style.setProperty('--mw', mw + 'px');
+  b.style.top = Math.round(top + Math.max(0, (avail - b.offsetHeight) / 2)) + 'px';
 }
 
 const rectsOf = (el) => {
@@ -1159,7 +1178,7 @@ document.addEventListener('keydown', (e) => {
 let resizeT = null;
 window.addEventListener('resize', () => {
   clearTimeout(resizeT);
-  resizeT = setTimeout(() => { if (ui.screen === 'game') updateHand(); }, 120);
+  resizeT = setTimeout(() => { if (ui.screen === 'game') { updateHand(); fitBoard(); } }, 120);
 });
 
 // ───── البداية ─────

@@ -278,7 +278,13 @@ details.paste textarea { width: 100%; border-radius: 10px; border: 1px solid var
   .table.trexmode .seat.p1, .table.trexmode .seat.p3 { top: 8px; transform: none; }
   .table.trexmode .seat.p2 { top: 8px; }
   .table.trexmode .seat.p2 .tags { flex-wrap: nowrap; }
-  .table.trexmode .board { top: auto; bottom: 64px; transform: translateX(-50%); }
+  .table.trexmode .board { bottom: auto; transform: translateX(-50%); } /* top بيتحدد من fitBoard */
+  /* اللاعبين عاليمين واليسار: صندوق أعرض شوي عشان الشارات تفوت بسطر واحد وياخد ارتفاع أقل */
+  .table.trexmode .seat.p1, .table.trexmode .seat.p3 { width: 84px; padding: 4px; gap: 2px; }
+  .table.trexmode .seat.p1 .av, .table.trexmode .seat.p3 .av { width: 30px; height: 30px; font-size: 15px; }
+  .table.trexmode .seat.p1 .nm, .table.trexmode .seat.p3 .nm { max-width: 78px; }
+  .table.trexmode.trexgame .seat.p2 { max-width: calc(100% - 196px); }
+  .table.trexmode .seat.p2 .nm { overflow: hidden; text-overflow: ellipsis; }
 }
 
 /* زر تنزيل اللعبة */
