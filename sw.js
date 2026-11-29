@@ -1,6 +1,6 @@
 // Service worker: بيخزّن كل ملفات اللعبة أول مرة، وبعدها كل شي من الكاش بدون نت.
 // لما تغيّر أي ملف: كبّر رقم النسخة.
-const VERSION = 'shadda-v5';
+const VERSION = 'shadda-v6';
 const FILES = [
   './',
   './index.html',

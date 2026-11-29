@@ -581,8 +581,39 @@ function homeHTML() {
     <button class="big-btn" data-act="setup" data-game="tarneeb"><span class="ico">♠</span><b>طرنيب</b><small>فريقين متقابلين، مزايدة وطرنيب</small></button>
     <button class="big-btn" data-act="setup" data-game="trex" data-variant="kingdoms"><span class="ico red">♥</span><b>تركس ممالك</b><small>فرادى، 4 ممالك × 5 عقود</small></button>
     <button class="big-btn" data-act="setup" data-game="trex" data-variant="complex"><span class="ico red">♦</span><b>تركس كومبلكس</b><small>فرادى، 4 ممالك × عقدين</small></button>
+    ${installed() ? '' : `<button class="install-btn" data-act="install"><span aria-hidden="true">⬇</span> نزّل اللعبة على جوالك</button>`}
     <div class="home-links"><button class="link-btn" data-act="rules">📖 القواعد</button></div>
   </div>`;
+}
+
+// ───── تنزيل اللعبة كتطبيق (PWA) ─────
+let installEvt = null; // أندرويد/كروم: المتصفح بيعطينا نافذة التثبيت الأصلية
+const installed = () => !!(matchMedia('(display-mode: standalone)').matches || navigator.standalone);
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; });
+window.addEventListener('appinstalled', () => { installEvt = null; if (ui.screen === 'home') render(); });
+
+async function install() {
+  if (installEvt) {
+    const e = installEvt;
+    installEvt = null;
+    e.prompt();
+    try { await e.userChoice; } catch { /* */ }
+    return render();
+  }
+  ui.modal = installHelp;
+  render();
+}
+
+function installHelp() {
+  const steps = isIOS()
+    ? `<ol class="steps"><li>افتح اللعبة بـ <b>Safari</b> (مش من جوا واتساب أو فيسبوك).</li>
+        <li>اكبس زر المشاركة <b>⬆︎</b> تحت الشاشة.</li>
+        <li>اختار <b>«إضافة إلى الشاشة الرئيسية»</b>، وبعدين <b>إضافة</b>.</li></ol>`
+    : `<ol class="steps"><li>افتح اللعبة بـ <b>Chrome</b> (مش من جوا واتساب أو فيسبوك).</li>
+        <li>اكبس القائمة <b>⋮</b> فوق.</li>
+        <li>اختار <b>«تثبيت التطبيق»</b> أو <b>«إضافة إلى الشاشة الرئيسية»</b>.</li></ol>`;
+  return sheet('نزّل اللعبة', `${steps}<p class="muted">بعدها بتلاقي «شدّة» على الشاشة الرئيسية، وبتشتغل بدون نت.</p>`);
 }
 
 function seg(name, value, options) {
@@ -1027,6 +1058,7 @@ $app.addEventListener('click', (e) => {
     case 'hide-result': ui.hideResult = true; return update();
     case 'home': return goHome();
     case 'resume': return resume();
+    case 'install': return install();
     case 'setup':
       ui.setup = { game: d.game, variant: d.variant || null, target: prefs.target, doubling: prefs.doubling, humans: prefs.humans };
       ui.screen = 'setup'; return render();
