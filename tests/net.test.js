@@ -60,6 +60,16 @@ describe('صاحب الغرفة الحكم', () => {
     expect(JSON.stringify(v)).not.toContain(JSON.stringify(st.hands[0]));
   });
 
+  it('التركس: الضيف بيوصله اللي انأكل (مكشوف للكل) بس مش ورق غيره', () => {
+    let st = X.newTrex({ variant: 'complex', doubling: false, owner: 0 }, seeded(4));
+    st = X.chooseContract(st, 0, 'complex');
+    for (let i = 0; i < 4; i++) st = X.playCard(st, st.turn, X.legalPlays(st, st.turn)[0]);
+    const v = viewFor(st, 2);
+    expect(v.taken).toEqual(st.taken);
+    expect(X.eaten(v, st.lastTrick.winner).tricks).toBe(1);
+    for (const p of [0, 1, 3]) expect(v.hands[p].every((c) => c === HIDDEN)).toBe(true);
+  });
+
   it('الحركة بتنفّذ بس إذا دور اللاعب وقانونية', () => {
     let st = T.newTarneeb({ target: 31, dealer: 3 }, seeded(5));
     expect(() => perform(st, 1, { k: 'bid', v: 7 })).toThrow(); // مش دوره

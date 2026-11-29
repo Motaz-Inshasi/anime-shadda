@@ -86,6 +86,7 @@ const STEP = `(() => {
   const bids = [...document.querySelectorAll('[data-act=bid]:not([disabled])')];
   if (bids.length) { bids[bids.length - 1].click(); return 'bid'; }
   if (q('[data-act=trump]')) { q('[data-act=trump]').click(); return 'trump'; }
+  if (q('[data-act=dbl]:not(.on)')) { q('[data-act=dbl]:not(.on)').click(); return 'dbl-pick'; } // بندبّل عشان نشوف شكل المدبّل
   if (q('[data-act=dbl-ok]')) { q('[data-act=dbl-ok]').click(); return 'dbl'; }
   const c = q('.hc:not([disabled])');
   if (c) { const id = c.dataset.id; c.click(); const a = q('.hc[data-id="' + id + '"]'); a && !a.disabled && a.click(); return 'card'; }
@@ -135,6 +136,35 @@ try {
     await shot(`trex-next-${tag}`);
     const hiddenNext = await page.ev(`getComputedStyle(document.getElementById('g-board')).display === 'none' && document.querySelectorAll('#g-board .run span').length === 0`);
     check(`[${tag}] العقد اللي بعده ما فيه بقايا لوحة التركس`, hiddenNext === true);
+  }
+
+  // ───── 1ب) كومبلكس: شارات «شو أكل» والمدبّل ما بيركبوا على شي ─────
+  for (const [w, h, tag] of [[375, 812, '375'], [360, 640, '360x640'], [1280, 800, '1280']]) {
+    let seen = { eat: false, dbl: false, x2: false };
+    const problems = new Set();
+    for (let g = 0; g < 6 && !(seen.eat && seen.dbl); g++) {
+      await start(w, h, '?fast');
+      await page.ev(`document.querySelector('[data-act=setup][data-variant=complex]').click(); document.querySelector('[data-act=start]').click(); true`);
+      await sleep(600);
+      const t0 = Date.now();
+      let shotDone = false;
+      while (Date.now() - t0 < 30000) {
+        const ph = await page.ev(`window.__shadda.st().phase`);
+        if (ph === 'roundEnd' || ph === 'gameOver' || ph === 'trex') break; // عقد التركس إله فحص لحاله
+        // اختار كومبلكس إذا المملكة إلنا
+        await page.ev(`(document.querySelector('[data-act=contract][data-v=complex]') || {click(){}}).click(); true`);
+        await page.ev(STEP);
+        await sleep(200);
+        (await page.ev(OVERLAPS)).forEach((p) => problems.add(p));
+        const now = await page.ev(`({ eat: !!document.querySelector('.tag.eat, .tag.dbl-eat'), dbl: !!document.querySelector('.tag.dbl, .tag.dbl-eat'), x2: !!document.querySelector('.slot .x2') })`);
+        seen = { eat: seen.eat || now.eat, dbl: seen.dbl || now.dbl, x2: seen.x2 || now.x2 };
+        if (!shotDone && now.dbl && now.eat) { await shot(`complex-${tag}`); shotDone = true; }
+        if (now.x2 && !seen.x2shot) { await shot(`complex-x2-${tag}`); seen.x2shot = true; }
+      }
+    }
+    check(`[${tag}] كومبلكس: شارات اللي انأكل ظاهرة`, seen.eat);
+    check(`[${tag}] كومبلكس: المدبّل ظاهر عالطاولة`, seen.dbl, `(×2 باللمّة: ${seen.x2 ? 'شفناه' : 'ما صادف'})`);
+    check(`[${tag}] كومبلكس: ما في شي فوق بعضه`, problems.size === 0, [...problems].slice(0, 8).join(' | '));
   }
 
   // ───── 2) الطرنيب: تداخل ─────

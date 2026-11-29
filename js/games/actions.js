@@ -35,6 +35,6 @@ export const HIDDEN = { s: 'X', r: 0 };
 export function viewFor(st, seat) {
   const v = { ...st };
   if (st.hands) v.hands = st.hands.map((h, i) => (i === seat ? h : h.map(() => HIDDEN)));
-  delete v.taken;
+  // taken بيضل: كل اللمّات بتنلعب مكشوفة قدّام الكل، فهو مش سر
   return v;
 }

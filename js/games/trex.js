@@ -142,6 +142,28 @@ export function playCard(st, seat, card) {
   return contractOver(done) ? endContract(done) : done;
 }
 
+// ───── شو أكل كل لاعب بهالعقد (معلومة عامة: كل اللمّات بتنلعب مكشوفة) ─────
+const isDoubled = (st, c) => (st.doubled || []).some((d) => sameCard(d, c));
+export function eaten(st, seat) {
+  const k = st.contract;
+  const t = (st.taken && st.taken[seat]) || [];
+  return {
+    tricks: st.tricks ? st.tricks[seat] : 0,
+    diamonds: k === 'dinari' || k === 'complex' ? t.filter((c) => c.s === 'D').length : 0,
+    queens: hasQueens(k) ? t.filter(isQueen).length : 0,
+    king: hasKing(k) && t.some(isKingH),
+    // البنت أو الشيخ المدبّلين اللي أكلهم هاللاعب
+    doubled: t.filter((c) => ((hasQueens(k) && isQueen(c)) || (hasKing(k) && isKingH(c))) && isDoubled(st, c)),
+  };
+}
+
+// الأوراق اللي دبّلها اللاعب ولسا بإيده (مكشوفة قدّامه عالطاولة)
+export function openDoubles(st, seat) {
+  const out = [...(st.played || []), ...(st.trick || []).map((p) => p.card)];
+  return (st.doubled || []).filter((d) => d.by === seat && !out.some((c) => sameCard(c, d)));
+}
+export const doubledCard = (st, c) => st.game === 'trex' && isDoubled(st, c);
+
 // ───── التركس (التنزيل من الشب) ─────
 export function trexMoves(st, seat) {
   if (st.phase !== 'trex' || seat !== st.turn) return [];

@@ -2,7 +2,7 @@
 // الأداء: شاشة اللعب بتنبني مرة وحدة، وبعدين بس الأجزاء اللي تغيّرت بتتحدّث (الإيد واللمّة بمفاتيح).
 // الحركة: transform/opacity بس (Web Animations)، وبتنطفي مع prefers-reduced-motion.
 // اللعب مع الأصحاب: جوال صاحب الغرفة هو الحكم (host)، والضيوف (guest) بيبعتوا حركاتهم وبيوصلهم ورقهم بس.
-import { cardURL, preloadAll } from '../cards/art.js';
+import { cardURL, preloadAll, rankLabel } from '../cards/art.js';
 import { SUIT_NAME, SUIT_SYMBOL, SUITS, sortHand, cid } from '../core/cards.js';
 import * as T from '../games/tarneeb.js';
 import * as X from '../games/trex.js';
@@ -738,6 +738,7 @@ function update(ev = null) {
   $('g-center').hidden = trexBoard;
   $('g-board').hidden = !trexBoard;
   $('g-table').classList.toggle('trexmode', trexBoard);
+  $('g-table').classList.toggle('trexgame', cfg.game === 'trex');
   if (!trexBoard && $('g-board').childElementCount) $('g-board').innerHTML = ''; // عقد التركس خلص: امسح اللوحة
   if (trexBoard) updateBoard(ev, handBefore); else updateCenter(ev, handBefore);
   setHTML($('g-panel'), panelHTML());
@@ -797,8 +798,25 @@ function updateSeat(seat) {
   } else {
     tags.push(`<span class="tag score">${st.scores[seat]}</span>`);
     if (st.owner === seat) tags.push('<span class="tag hot">👑</span>');
-    if (st.phase === 'play') tags.push(`لمّات ${st.tricks[seat]}`);
-    if (st.doubled && st.doubled.some((d) => d.by === seat)) bub = 'دبل!';
+    if (st.phase === 'double' && st.doubled && st.doubled.some((d) => d.by === seat)) bub = 'دبل!';
+    if (st.phase === 'double' || st.phase === 'play' || (st.phase === 'roundEnd' && st.contract !== 'trex')) {
+      const e = X.eaten(st, seat);
+      const k = st.contract;
+      const plainQ = e.queens - e.doubled.filter((c) => c.r === 12).length;
+      const plainK = e.king && !e.doubled.some((c) => c.r === 13);
+      if (k === 'ltoosh' || k === 'complex') tags.push(`لمّات ${e.tricks}`);
+      if (k === 'dinari') tags.push(`<span class="tag eat"><b class="mc red">${e.diamonds}♦</b></span>`);
+      if (k === 'banat') tags.push(`<span class="tag eat">بنات ${plainQ}</span>`);
+      if (k === 'sheikh' && plainK) tags.push('<span class="tag eat">الشيخ</span>');
+      if (k === 'complex') { // كله بشارة وحدة صغيرة عشان ما تطول
+        const bits = [e.diamonds && `<b class="mc red">${e.diamonds}♦</b>`, plainQ && `<b class="mc">${plainQ}Q</b>`, plainK && '<b class="mc red">K♥</b>'].filter(Boolean);
+        if (bits.length) tags.push(`<span class="tag eat">${bits.join(' ')}</span>`);
+      }
+      // المدبّل اللي أكله: بارز
+      e.doubled.forEach((c) => tags.push(`<span class="tag dbl-eat"><bdi dir="ltr">${miniCard(c)}×2</bdi></span>`));
+      // المدبّل اللي لسا بإيد صاحبه: مكشوف قدّامه
+      X.openDoubles(st, seat).forEach((c) => tags.push(`<span class="tag dbl">دبل ${miniCard(c)}</span>`));
+    }
     if (st.phase === 'trex') {
       const f = st.finished.indexOf(seat);
       if (f >= 0) tags.push(`<span class="tag hot">خلص ${f + 1}</span>`);
@@ -809,6 +827,8 @@ function updateSeat(seat) {
   setHTML(el.querySelector('.tags'), tags.map((t) => (t.startsWith('<span') ? t : `<span class="tag">${t}</span>`)).join(''));
   setHTML(el.querySelector('.bub'), bub ? `<span>${esc(bub)}</span>` : '');
 }
+
+const miniCard = (c) => `<b class="mc${red(c.s) ? ' red' : ''}">${rankLabel(c.r)}${SUIT_SYMBOL[c.s]}</b>`;
 
 const hashRot = (id) => { let h = 0; for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) | 0; return ((h % 13) + 13) % 13 - 6; };
 
@@ -823,7 +843,7 @@ function updateCenter(ev, handBefore) {
     if (!el) {
       el = document.createElement('div');
       el.dataset.id = id;
-      el.innerHTML = img(p.card);
+      el.innerHTML = img(p.card) + (X.doubledCard(st, p.card) ? '<b class="x2" title="مدبّلة">×2</b>' : '');
       el.style.setProperty('--rot', `${hashRot(id)}deg`);
       el.className = `slot r${rel(p.seat)}`;
       box.appendChild(el);

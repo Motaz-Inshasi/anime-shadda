@@ -107,6 +107,29 @@ describe('تركس: الممالك والعقود', () => {
   });
 });
 
+describe('تركس: شو أكل كل واحد', () => {
+  it('ديناري: كم ديناري أكل كل لاعب', () => {
+    let s = start('dinari', [H('AD 2S'), H('3D 3S'), H('4D 4S'), H('5D 5S')]);
+    s = playTrick(s, ['AD', '3D', '4D', '5D']);
+    expect([0, 1, 2, 3].map((p) => X.eaten(s, p).diamonds)).toEqual([4, 0, 0, 0]);
+    expect(X.eaten(s, 0).tricks).toBe(1);
+  });
+
+  it('كومبلكس: لمّات وديناري وبنات وشيخ', () => {
+    let s = start('complex', [H('AH 2S'), H('KH 3S'), H('QH 4S'), H('2H 5S')], { variant: 'complex' });
+    s = playTrick(s, ['AH', 'KH', 'QH', '2H']);
+    const e = X.eaten(s, 0);
+    expect(e).toMatchObject({ tricks: 1, diamonds: 0, queens: 1, king: true, doubled: [] });
+    expect(X.eaten(s, 1)).toMatchObject({ tricks: 0, queens: 0, king: false });
+  });
+
+  it('بنات: الديناري ما بينحسب', () => {
+    let s = start('banat', [H('AD 2S'), H('QD 3S'), H('4D 4S'), H('5D 5S')]);
+    s = playTrick(s, ['AD', 'QD', '4D', '5D']);
+    expect(X.eaten(s, 0)).toMatchObject({ diamonds: 0, queens: 1, king: false });
+  });
+});
+
 describe('تركس: الدبل', () => {
   it('بنت مدبّلة أكلها غيره: الآكل -50 والمدبّل +25', () => {
     let s = start('banat', [H('AS 2H'), H('QS 3H'), H('2S 4H'), H('3S 5H')], { doubling: true });
@@ -130,6 +153,24 @@ describe('تركس: الدبل', () => {
     s = X.declareDoubles(s, 1, [C('QS')]);
     s = playTrick(s, ['2S', 'QS', '3S', '4S']);
     expect(s.roundPts).toEqual([0, -50, 0, 0]);
+  });
+
+  it('المدبّل مكشوف قدّام صاحبه لحد ما ينلعب، وبعدها بيبيّن عند اللي أكله', () => {
+    let s = start('banat', [H('AS 2H'), H('QS 3H'), H('2S 4H'), H('3S 5H')], { doubling: true });
+    s = X.declareDoubles(s, 1, [C('QS')]);
+    expect(X.openDoubles(s, 1).map(cid)).toEqual([cid(C('QS'))]);
+    expect(X.openDoubles(s, 0)).toEqual([]);
+    s = playTrick(s, ['AS']);
+    expect(X.openDoubles(s, 1).map(cid)).toEqual([cid(C('QS'))]);
+    s = playTrick(s, ['QS']); // نزلت باللمّة: مش بإيده
+    expect(X.openDoubles(s, 1)).toEqual([]);
+    expect(X.doubledCard(s, C('QS'))).toBe(true);
+    expect(X.doubledCard(s, C('2S'))).toBe(false);
+    s = playTrick(s, ['2S', '3S']);
+    const e = X.eaten(s, 0);
+    expect(e.queens).toBe(1);
+    expect(e.doubled.map(cid)).toEqual([cid(C('QS'))]);
+    expect(X.eaten(s, 1).doubled).toEqual([]);
   });
 
   it('ما بتقدر تدبّل ورقة مش معك', () => {
