@@ -876,7 +876,7 @@ function fitBoard() {
   const bottom = $('g-s0').getBoundingClientRect().top - tr.top - 6;
   const avail = bottom - top;
   // 4 صفوف، كل صف ارتفاعه mw×1.4 + 10، وبيناتهم 6
-  const mw = Math.max(28, Math.min(40, Math.floor(((avail - 18) / 4 - 10) / 1.4)));
+  const mw = Math.max(24, Math.min(40, Math.floor(((avail - 18) / 4 - 10) / 1.4)));
   if (t.style.getPropertyValue('--mw') !== mw + 'px') t.style.setProperty('--mw', mw + 'px');
   b.style.top = Math.round(top + Math.max(0, (avail - b.offsetHeight) / 2)) + 'px';
 }
@@ -1034,7 +1034,9 @@ function updateHand() {
   const W = box.clientWidth || 360;
   const n = list.length;
   const two = W < 700 && n > 7;
-  const cw = Math.round(two ? Math.min(118, W * 0.27) : Math.min(124, Math.max(80, W * 0.105)));
+  // الجوالات القصيرة: الإيد ما بتاخد أكتر من 28% من طول الشاشة، عشان يضل محل للطاولة ولوحة التركس
+  const capH = Math.max(60, (innerHeight * 0.28 - 22) / (1.4 * (two ? 1.42 : 1)));
+  const cw = Math.round(Math.min(capH, two ? Math.min(118, W * 0.27) : Math.min(124, Math.max(80, W * 0.105))));
   const ch = cw * 1.4;
   const rowGap = Math.round(ch * 0.42);
   box.style.setProperty('--cw', `${cw}px`);
