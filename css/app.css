@@ -312,3 +312,11 @@ details.paste textarea { width: 100%; border-radius: 10px; border: 1px solid var
 .table.trexgame .seat.p0 .tags, .table.trexgame .seat.p2 .tags { flex-wrap: wrap; }
 .table.trexgame .seat .tags { gap: 3px; }
 .table.trexgame .tag { padding: 1px 5px; }
+
+/* رقم الغرفة */
+.room-code { background: var(--card); border: 2px dashed var(--gold); border-radius: 16px; padding: 10px 12px; text-align: center; display: grid; gap: 4px; }
+.room-code b { font-size: 44px; letter-spacing: 10px; line-height: 1.1; color: var(--gold); font-variant-numeric: tabular-nums; }
+.room-code span { font-size: 14px; opacity: .85; }
+.room-code.off { border-style: solid; border-color: var(--line); }
+.room-code.off .mini-btn { justify-self: center; }
+.txt.code-in { font-size: 30px; text-align: center; letter-spacing: 12px; font-variant-numeric: tabular-nums; }

@@ -70,3 +70,23 @@ export async function warmCamera() {
     return true;
   } catch { return false; }
 }
+
+// ───── الدخول برقم الغرفة: نفس الاتصال، بس الرسائل بتنتقل عبر الموزّع بدل الـ QR ─────
+// هون الضيف هو اللي بيعمل العرض، وصاحب الغرفة بيرد.
+export async function guestOffer() {
+  const pc = new RTCPeerConnection(CFG);
+  const dc = pc.createDataChannel('shadda', { ordered: true });
+  await pc.setLocalDescription(await pc.createOffer());
+  await gathered(pc);
+  return { pc, dc, sdp: pc.localDescription.sdp };
+}
+export const guestFinish = (pc, sdp) => pc.setRemoteDescription({ type: 'answer', sdp });
+
+export async function hostAnswer(sdp) {
+  const pc = new RTCPeerConnection(CFG);
+  const dcP = new Promise((res) => pc.addEventListener('datachannel', (e) => res(e.channel)));
+  await pc.setRemoteDescription({ type: 'offer', sdp });
+  await pc.setLocalDescription(await pc.createAnswer());
+  await gathered(pc);
+  return { pc, dcP, sdp: pc.localDescription.sdp };
+}

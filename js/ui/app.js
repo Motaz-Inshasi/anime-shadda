@@ -10,6 +10,7 @@ import * as TA from '../ai/tarneebAI.js';
 import * as XA from '../ai/trexAI.js';
 import { perform, viewFor } from '../games/actions.js';
 import * as RTC from '../net/rtc.js';
+import * as SIG from '../net/signal.js';
 import { qrSVG, startScan } from '../net/qr.js';
 import { RULES_HTML } from './rules.js';
 
@@ -43,6 +44,9 @@ const net = {
   mySeat: 0,
   inbox: [],
   pumping: false,
+  sig: null,     // عند صاحب الغرفة: الخط مع الموزّع (للدخول برقم الغرفة)
+  room: null,    // { state: 'opening' | 'open' | 'off', code }
+  pending: {},   // كراسي في حدا عم يدخل عليها برقم الغرفة
 };
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -255,6 +259,57 @@ function openRoom() {
   ui.screen = 'lobby';
   render();
   RTC.warmCamera(); // إذن الكاميرا بيحسّن الوصل وبيلزمنا للمسح
+  startSignal();
+}
+
+// ───── رقم الغرفة: الضيف بيكتبه وبيدخل لحاله ─────
+async function startSignal() {
+  stopSignal();
+  const room = { state: 'opening' };
+  net.room = room;
+  if (ui.screen === 'lobby') render();
+  try {
+    const { code, sig } = await SIG.openRoom(onKnock);
+    if (net.room !== room || ui.screen !== 'lobby') { sig.close(); return; }
+    net.sig = sig;
+    net.room = { state: 'open', code };
+  } catch {
+    if (net.room === room) net.room = { state: 'off' };
+  }
+  if (ui.screen === 'lobby') render();
+}
+
+function stopSignal() {
+  if (net.sig) { net.sig.close(); net.sig = null; }
+  net.room = null;
+  for (const s in net.pending) { const pc = net.pending[s]; if (pc && pc.close) { try { pc.close(); } catch { /* */ } } }
+  net.pending = {};
+}
+
+async function onKnock(src, sdp, cid) {
+  if (ui.screen !== 'lobby') return;
+  const seat = [1, 2, 3].find((s) => !net.peers[s] && !net.pending[s] && !(ui.invite && ui.invite.seat === s));
+  if (!seat) return; // الغرفة مليانة: الضيف بيطلعله إنه ما لقاها
+  net.pending[seat] = true;
+  render();
+  let pc = null;
+  try {
+    const r = await RTC.hostAnswer(sdp);
+    pc = r.pc;
+    if (!net.pending[seat]) throw new Error('gone');
+    net.pending[seat] = pc;
+    if (net.sig) net.sig.send('ANSWER', src, 'answer', r.sdp, cid);
+    const dc = await Promise.race([r.dcP, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 25000))]);
+    await RTC.opened(dc, 20000);
+    if (net.pending[seat] !== pc) throw new Error('gone');
+    delete net.pending[seat];
+    onGuestOpen(seat, pc, dc);
+  } catch (e) {
+    console.warn(e);
+    if (pc) { try { pc.close(); } catch { /* */ } }
+    if (net.pending[seat] === pc || net.pending[seat] === true) delete net.pending[seat];
+    if (ui.screen === 'lobby') render();
+  }
 }
 
 function closeRoom() {
@@ -264,6 +319,7 @@ function closeRoom() {
     net.peers[s] = null;
   }
   cancelInvite();
+  stopSignal();
 }
 
 async function startInvite(seat) {
@@ -360,6 +416,7 @@ function onGuestGone(seat) {
 }
 
 function startNetGame() {
+  stopSignal(); // خلص الدخول: الموزّع ما عاد إله لزمة
   const L = ui.lobby;
   const humans = [true, !!net.peers[1], !!net.peers[2], !!net.peers[3]];
   const nm = [L.myName, ...[1, 2, 3].map((s) => (net.peers[s] ? net.peers[s].name : `كمبيوتر ${['', '١', '٢', '٣'][s]}`))];
@@ -376,7 +433,7 @@ function startNetGame() {
 // ───── الشبكة: الضيف ─────
 function openJoin() {
   leaveRoom();
-  ui.join = { step: 'scan', name: prefs.name || '' };
+  ui.join = { step: 'code', name: prefs.name || '' };
   ui.screen = 'join';
   render();
 }
@@ -394,15 +451,57 @@ async function guestGotOffer(code) {
     render();
     const dc = await Promise.race([dcP, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 120000))]);
     await RTC.opened(dc, 20000);
-    net.host = RTC.wire(dc, onGuestMsg, onHostGone);
-    pc.addEventListener('connectionstatechange', () => { if (pc.connectionState === 'failed' || pc.connectionState === 'closed') net.host && net.host.close(); });
-    net.host.send({ t: 'hello', name });
-    ui.join = { ...ui.join, step: 'waiting' };
-    render();
+    guestLinked(pc, dc, name);
   } catch (e) {
     console.warn(e);
     const msg = /صاحب غرفة|ضيف/.test(e.message) ? e.message : e.message === 'bad code' ? 'هاد مش كود غرفة. امسح الكود اللي على جوال صاحب الغرفة.' : 'ما قدرنا نوصل. تأكدوا إنكم على نفس الواي فاي أو الهوتسبوت، وجرّبوا كمان مرة.';
     ui.join = { ...ui.join, step: 'error', err: msg };
+    render();
+  }
+}
+
+function guestLinked(pc, dc, name) {
+  net.host = RTC.wire(dc, onGuestMsg, onHostGone);
+  pc.addEventListener('connectionstatechange', () => { if (pc.connectionState === 'failed' || pc.connectionState === 'closed') net.host && net.host.close(); });
+  net.host.send({ t: 'hello', name });
+  ui.join = { ...ui.join, step: 'waiting' };
+  render();
+}
+
+// الأرقام العربية (٤٨٢٧) بتنقلب لإنجليزية
+const digits = (s) => String(s || '').replace(/[٠-٩]/g, (d) => d.charCodeAt(0) - 0x660).replace(/[۰-۹]/g, (d) => d.charCodeAt(0) - 0x6f0).replace(/\D/g, '');
+
+async function guestJoinCode() {
+  if (!ui.join || ui.join.step !== 'code') return;
+  const code = digits($('room-code')?.value);
+  const name = cleanName($('my-name')?.value) || ui.join.name || prefs.name || 'ضيف';
+  prefs = { ...prefs, name };
+  store.set(PREF_KEY, prefs);
+  if (!SIG.validCode(code)) { ui.join = { ...ui.join, name, code4: code, err: 'رقم الغرفة 4 أرقام، بتلاقيه على جوال صاحب الغرفة.' }; return render(); }
+  ui.join = { ...ui.join, name, code4: code, step: 'finding', err: '' };
+  render();
+  let pc = null;
+  try {
+    const o = await RTC.guestOffer();
+    pc = o.pc;
+    net.pc = pc;
+    const ans = await SIG.knock(code, o.sdp);
+    if (net.pc !== pc) return;
+    ui.join = { ...ui.join, step: 'connecting' };
+    render();
+    await RTC.guestFinish(pc, ans);
+    await RTC.opened(o.dc, 20000);
+    if (net.pc !== pc) return;
+    guestLinked(pc, o.dc, name);
+  } catch (e) {
+    console.warn(e);
+    if (pc && net.pc !== pc) return;
+    if (pc) { try { pc.close(); } catch { /* */ } }
+    net.pc = null;
+    const msg = e.message === 'offline' ? 'ما في نت هلق، والرقم بيحتاج نت لثواني. اطلب من صاحب الغرفة يكبس «بالـ QR» على كرسيك، وامسح الكود.'
+      : e.message === 'no room' ? 'ما لقينا غرفة بهالرقم، أو الغرفة مليانة. تأكد من الرقم وجرّب كمان مرة.'
+        : 'لقينا الغرفة بس ما قدرنا نوصل. تأكدوا إنكم على نفس الواي فاي أو الهوتسبوت، وجرّبوا كمان مرة.';
+    ui.join = { ...ui.join, step: 'code', err: msg };
     render();
   }
 }
@@ -645,15 +744,22 @@ function setupHTML() {
 function netHTML() {
   return `<div class="home">
     <h2>العب مع أصحابك</h2>
-    <div class="howto"><b>قبل ما تبلّشوا:</b> كونوا كلكم على نفس الواي فاي، أو واحد يشغّل <b>هوتسبوت</b> من جواله والباقي يدخلوا عليه. اللعب ما بيصرف نت.</div>
+    <div class="howto"><b>قبل ما تبلّشوا:</b> كونوا كلكم على نفس الواي فاي، أو واحد يشغّل <b>هوتسبوت</b> من جواله والباقي يدخلوا عليه. الدخول برقم الغرفة بيحتاج نت لثواني بس، واللعب نفسه ما بيصرف نت.</div>
     <div class="sep">مين بيفتح الغرفة؟ اختار اللعبة</div>
     <button class="big-btn" data-act="net-setup" data-game="tarneeb"><span class="ico">♠</span><b>أنا بفتح غرفة طرنيب</b></button>
     <button class="big-btn" data-act="net-setup" data-game="trex" data-variant="kingdoms"><span class="ico red">♥</span><b>أنا بفتح غرفة تركس ممالك</b></button>
     <button class="big-btn" data-act="net-setup" data-game="trex" data-variant="complex"><span class="ico red">♦</span><b>أنا بفتح غرفة تركس كومبلكس</b></button>
     <div class="sep">أو</div>
-    <button class="big-btn primary" data-act="net-join"><b>بدي انضم لغرفة صاحبي</b><small>بتمسح الكود اللي على جواله</small></button>
+    <button class="big-btn primary" data-act="net-join"><b>بدي انضم لغرفة صاحبي</b><small>بتكتب رقم الغرفة اللي على جواله</small></button>
     <button class="link-btn" data-act="home">رجوع</button>
   </div>`;
+}
+
+function roomCodeHTML() {
+  const R = net.room;
+  if (R && R.state === 'open') return `<div class="room-code"><small>رقم الغرفة</small><b dir="ltr">${R.code}</b><span>صحابك بيكبسوا «بدي انضم» وبيكتبوا هالرقم</span></div>`;
+  if (R && R.state === 'off') return '<div class="room-code off"><span>ما في نت هلق، فما قدرنا نطلّع رقم للغرفة. ضيف صحابك بالـ QR.</span><button class="mini-btn" data-act="room-retry">جرّب كمان مرة</button></div>';
+  return '<div class="room-code"><small>عم نطلّع رقم للغرفة…</small></div>';
 }
 
 function lobbyHTML() {
@@ -662,13 +768,15 @@ function lobbyHTML() {
   const seat = (s) => {
     const p = net.peers[s];
     const inv = ui.invite && ui.invite.seat === s;
+    if (s && !p && net.pending[s]) return `<div class="lseat ls${s}"><small>${lab[s]}</small><b>عم يدخل…</b></div>`;
     return `<div class="lseat ls${s}${p ? ' on' : ''}"><small>${lab[s]}</small><b>${p ? esc(p.name) : s === 0 ? esc(L.myName) : 'كمبيوتر 🤖'}</b>
-      ${s === 0 ? '' : p ? `<button class="mini-btn ghost" data-act="kick" data-seat="${s}">شيل</button>` : `<button class="mini-btn" data-act="invite" data-seat="${s}">${inv ? '…' : '+ ضيف صاحب'}</button>`}</div>`;
+      ${s === 0 ? '' : p ? `<button class="mini-btn ghost" data-act="kick" data-seat="${s}">شيل</button>` : `<button class="mini-btn" data-act="invite" data-seat="${s}">${inv ? '…' : '+ بالـ QR'}</button>`}</div>`;
   };
   const joined = [1, 2, 3].filter((s) => net.peers[s]).length;
   return `<div class="home lobby">
     <h2>غرفتك: ${gameTitle(L.game, L.variant)}${L.game === 'tarneeb' ? ` لـ${L.target}` : ''}</h2>
-    <p class="hint">اضغط "ضيف صاحب" على الكرسي اللي بدك إياه يقعد عليه، وخلّيه يمسح الكود.</p>
+    ${roomCodeHTML()}
+    <p class="hint">اللي بيكتب الرقم بيقعد عأول كرسي فاضي. ما في نت؟ اكبس «بالـ QR» على الكرسي وخلّيه يمسح الكود.</p>
     <div class="lobby-table">${[2, 1, 3, 0].map(seat).join('')}</div>
     <button class="big-btn primary" data-act="net-start"><b>يلا نبلّش</b><small>${joined ? `${joined + 1} لاعبين` : 'لسا ما انضم حدا'} — الكراسي الفاضية بياخدها الكمبيوتر</small></button>
     <button class="link-btn" data-act="net-close">سكّر الغرفة</button>
@@ -682,7 +790,14 @@ const codeBox = (qr, code) => `<div class="qr">${qr}</div><details class="paste"
 function joinHTML() {
   const j = ui.join;
   let body = '';
-  if (j.step === 'scan') body = nameField(j.name) + scanBox('امسح الكود اللي على جوال صاحب الغرفة:');
+  if (j.step === 'code') {
+    body = nameField(j.name) + `<div class="field"><label class="lbl" for="room-code">رقم الغرفة</label><input id="room-code" class="txt code-in" inputmode="numeric" pattern="[0-9]*" maxlength="4" dir="ltr" autocomplete="off" placeholder="••••" value="${esc(j.code4 || '')}"></div>
+      ${j.err ? `<p class="msg-err">${esc(j.err)}</p>` : ''}
+      <button class="big-btn primary" data-act="join-code"><b>ادخل</b></button>
+      <button class="link-btn" data-act="join-scan">ما في نت؟ امسح QR بدالها</button>`;
+  } else if (j.step === 'scan') body = nameField(j.name) + scanBox('امسح الكود اللي على جوال صاحب الغرفة:');
+  else if (j.step === 'finding') body = '<p class="lead">عم ندوّر عالغرفة…</p>';
+  else if (j.step === 'connecting') body = '<p class="lead">لقيناها! عم نوصل…</p>';
   else if (j.step === 'making') body = '<p class="lead">عم نجهّز…</p>';
   else if (j.step === 'answer') body = `<p class="lead">هلق خلّي <b>صاحب الغرفة</b> يمسح هاد الكود من جوالك:</p>${codeBox(j.qr, j.code)}<p class="hint center">بستنّاه يمسح…</p>`;
   else if (j.step === 'waiting') body = '<p class="lead">✓ وصلنا! عم نسلّم…</p>';
@@ -1131,6 +1246,9 @@ $app.addEventListener('click', (e) => {
     case 'net-start': cancelInvite(); return startNetGame();
     case 'net-join': return openJoin();
     case 'invite': return startInvite(Number(d.seat));
+    case 'room-retry': return startSignal();
+    case 'join-code': return guestJoinCode();
+    case 'join-scan': ui.join = { ...ui.join, name: cleanName($('my-name')?.value) || ui.join.name, step: 'scan', err: '' }; return render();
     case 'kick': {
       const s = Number(d.seat);
       const p = net.peers[s];
@@ -1173,6 +1291,7 @@ $app.addEventListener('click', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && ui.modal && ui.modal !== inviteModal) closeModal();
+  if (e.key === 'Enter' && e.target && (e.target.id === 'room-code' || e.target.id === 'my-name') && ui.screen === 'join' && ui.join && ui.join.step === 'code') guestJoinCode();
 });
 
 let resizeT = null;

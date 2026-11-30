@@ -1,6 +1,6 @@
 // فحص اللعب مع الأصحاب بمتصفح حقيقي: صفحتين (صاحب غرفة + ضيف) بيوصلوا ببعض WebRTC
 // عن طريق نسخ/لصق الكود (بدل الكاميرا)، وبيلعبوا طرنيب كاملة. ولا سيرفر وسيط.
-// تشغيل: node tools/net-check.mjs "<مسار Edge أو Chrome>" [tarneeb|kingdoms|complex]
+// تشغيل: node tools/net-check.mjs "<مسار Edge أو Chrome>" [tarneeb|kingdoms|complex] [qr|code]
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +8,8 @@ import fs from 'node:fs';
 
 const browser = process.argv[2];
 const GAME = process.argv[3] || 'tarneeb';
+const JOIN = process.argv[4] || 'qr'; // qr: نسخ/لصق الكود — code: رقم الغرفة (بيحتاج نت للموزّع)
+const GS = JOIN === 'qr' ? 2 : 1; // كرسي الضيف (برقم الغرفة بيقعد عأول كرسي فاضي)
 const SETUP_SEL = GAME === 'tarneeb' ? '[data-act=net-setup][data-game=tarneeb]' : `[data-act=net-setup][data-variant=${GAME}]`;
 const PORT = 5182, DBG = 9341;
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
@@ -84,15 +86,17 @@ try {
   await B.send('Page.navigate', { url: BASE });
   await sleep(1500);
 
-  // صاحب الغرفة: طرنيب، اسمه سامي، بيضيف ضيف على كرسي الشريك
+  // صاحب الغرفة اسمه سامي. بالـ QR بيضيف ضيف على كرسي الشريك، وبالرقم الضيف بيقعد عأول كرسي فاضي
   await A.ev(`document.querySelector('[data-act=net]').click(); document.querySelector('${SETUP_SEL}').click();
     document.getElementById('my-name').value = 'سامي'; document.querySelector('[data-act=net-open]').click();
-    document.querySelector('[data-act=invite][data-seat="2"]').click(); true`);
+    true`);
+  if (JOIN === 'qr') {
+  await A.ev(`document.querySelector('[data-act=invite][data-seat="2"]').click(); true`);
   const offer = await waitFor(A, `document.querySelector('.code-text')?.value`);
   check('صاحب الغرفة طلّع كود', !!offer && offer.startsWith('SH1.o.'), `(${offer ? offer.length : 0} حرف)`);
 
   // الضيف: بيلصق الكود وبيطلّع كود الرد
-  await B.ev(`document.querySelector('[data-act=net]').click(); document.querySelector('[data-act=net-join]').click(); true`);
+  await B.ev(`document.querySelector('[data-act=net]').click(); document.querySelector('[data-act=net-join]').click(); document.querySelector('[data-act=join-scan]').click(); true`);
   await waitFor(B, `!!document.getElementById('paste')`);
   await B.ev(`document.getElementById('my-name').value = 'رامي'; document.getElementById('paste').value = ${JSON.stringify(offer)}; document.querySelector('[data-act=paste-ok]').click(); true`);
   const answer = await waitFor(B, `document.querySelector('.code-text')?.value`);
@@ -102,8 +106,18 @@ try {
   await A.ev(`document.querySelector('[data-act=inv-scan]').click(); true`);
   await waitFor(A, `!!document.getElementById('paste')`);
   await A.ev(`document.getElementById('paste').value = ${JSON.stringify(answer)}; document.querySelector('[data-act=paste-ok]').click(); true`);
-  const joined = await waitFor(A, `window.__shadda.net.peers[2] && window.__shadda.net.peers[2].name === 'رامي'`, 25000);
-  check('الجوالين وصلوا ببعض (WebRTC بدون سيرفر)', !!joined);
+  } else {
+  const code = await waitFor(A, `document.querySelector('.room-code b')?.textContent`);
+  check('صاحب الغرفة طلعله رقم غرفة', /^\d{4}$/.test(code || ''), code || '');
+  await B.ev(`document.querySelector('[data-act=net]').click(); document.querySelector('[data-act=net-join]').click(); true`);
+  await waitFor(B, `!!document.getElementById('room-code')`);
+  // بنكتبه بالأرقام العربية عشان نتأكد إنها بتنقلب
+  const ar = code.replace(/\d/g, (d) => String.fromCharCode(0x660 + Number(d)));
+  await B.ev(`document.getElementById('my-name').value = 'رامي'; document.getElementById('room-code').value = '${ar}'; document.querySelector('[data-act=join-code]').click(); true`);
+  }
+  const seatOf = GS;
+  const joined = await waitFor(A, `window.__shadda.net.peers[${seatOf}] && window.__shadda.net.peers[${seatOf}].name === 'رامي'`, 30000);
+  check(JOIN === 'qr' ? 'الجوالين وصلوا ببعض (WebRTC بدون سيرفر)' : 'الضيف دخل برقم الغرفة بس', !!joined);
   const guestLobby = await waitFor(B, `document.body.textContent.includes('إنت بالغرفة') && document.body.textContent.includes('سامي')`);
   check('الضيف شايف الغرفة واسم صاحبها', !!guestLobby);
 
@@ -111,7 +125,7 @@ try {
   await A.ev(`document.querySelector('[data-act=net-start]').click(); true`);
   const guestIn = await waitFor(B, `!!document.getElementById('g-table') && document.querySelectorAll('#g-hand .hc').length === 13`);
   check('اللعبة بلشت عند الضيف و13 ورقة بإيده', !!guestIn);
-  const hiddenOk = await B.ev(`(() => { const s = window.__shadda.st(); return [0,1,3].every(p => s.hands[p].every(c => c.s === 'X')) && s.hands[2].every(c => c.s !== 'X'); })()`);
+  const hiddenOk = await B.ev(`(() => { const s = window.__shadda.st(); return [0,1,2,3].filter(p => p !== ${GS}).every(p => s.hands[p].every(c => c.s === 'X')) && s.hands[${GS}].every(c => c.s !== 'X'); })()`);
   check('الضيف ما بيوصله ورق غيره', hiddenOk === true);
   const names = await B.ev(`[...document.querySelectorAll('.seat .nm')].map(e => e.textContent).join('|')`);
   check('الأسماء ظاهرة عند الضيف', /سامي/.test(names) && /أنت/.test(names), names);
@@ -122,7 +136,7 @@ try {
   let guestMoves = 0, lastLen = 13;
   while (Date.now() - t0 < (GAME === 'kingdoms' ? 240000 : 120000)) {
     const over = await A.ev(`window.__shadda.st().phase === 'gameOver'`);
-    const len = await B.ev(`window.__shadda.st().hands[2].length`).catch(() => lastLen);
+    const len = await B.ev(`window.__shadda.st().hands[${GS}].length`).catch(() => lastLen);
     if (len < lastLen) guestMoves += lastLen - len;
     lastLen = len;
     if (over) break;
@@ -144,7 +158,7 @@ try {
   await A.ev(`document.querySelector('[data-act=again]').click(); true`);
   await waitFor(B, `window.__shadda.st().phase !== 'gameOver'`);
   await B.send('Page.navigate', { url: 'about:blank' });
-  const took = await waitFor(A, `window.__shadda.cfg().humans[2] === false`, 20000);
+  const took = await waitFor(A, `window.__shadda.cfg().humans[${GS}] === false`, 20000);
   check('لما الضيف يطلع، الكمبيوتر بيكمّل محله', !!took);
 
   check('ما في أخطاء بالصفحتين', A.errors.length === 0 && B.errors.length === 0, [...A.errors, ...B.errors].join(' | ').slice(0, 300));
